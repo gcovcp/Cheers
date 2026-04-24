@@ -1,0 +1,320 @@
+:root {
+  /* --- COSMIC DARK THEME --- */
+  --bg-body: #111111;              /* Deepest Black (Desktop Background) */
+  --bg-app: #1E1E1E;               /* App Surface (Matches Pop!_OS Dark) */
+  --bg-card: #262626;              /* Slightly lighter for cards */
+  --bg-input: #333333;
+  
+  --text-primary: #FFFFFF;
+  --text-secondary: #B0B0B0;
+  
+  --accent-primary: #F0932B;       /* Vibrant Orange */
+  --accent-glow: rgba(240, 147, 43, 0.15);
+  
+  --border-color: #383838;
+  
+  /* Drink Colors */
+  --beer-gold: #FBC531;
+  --beer-bg: rgba(251, 197, 49, 0.1);
+  
+  --whisky-brown: #D35400;
+  --whisky-bg: rgba(211, 84, 0, 0.1);
+}
+
+body {
+  font-family: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--bg-body);
+  color: var(--text-primary);
+  margin: 0;
+  display: flex;
+  justify-content: center; /* Center the app on Desktop */
+}
+
+/* --- APP CONTAINER (The "Phone" View on Desktop) --- */
+.app-container {
+  width: 100%;
+  max-width: 480px; /* Limits width on laptop screens */
+  background-color: var(--bg-app);
+  min-height: 100vh;
+  position: relative;
+  box-shadow: 0 0 50px rgba(0,0,0,0.5); /* Shadow to separate from desktop bg */
+  padding-bottom: 80px;
+}
+
+/* --- HEADER --- */
+header {
+  background: var(--bg-app);
+  padding: 16px 20px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  backdrop-filter: blur(10px); /* Glass effect */
+}
+
+header h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: var(--accent-primary);
+}
+
+/* --- CARDS --- */
+.card {
+  background: var(--bg-card);
+  border-radius: 12px;
+  padding: 20px;
+  margin: 16px 20px;
+  border: 1px solid var(--border-color);
+}
+
+/* --- QUICK ADD GRID --- */
+.quick-add-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 0 20px;
+}
+
+.drink-btn {
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  height: 90px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  transition: all 0.2s ease;
+}
+
+.drink-btn:hover {
+  background: #333;
+  transform: translateY(-2px);
+  border-color: var(--accent-primary);
+}
+
+.drink-btn:active { transform: scale(0.98); }
+
+.drink-btn .icon { font-size: 32px; margin-bottom: 8px; }
+.drink-btn .name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.drink-btn .vol { font-size: 11px; margin-top: 2px; }
+
+/* Drink Specific Styles */
+.bg-beer .icon { color: var(--beer-gold); }
+.bg-beer:hover { background: var(--beer-bg); border-color: var(--beer-gold); }
+
+.bg-whisky .icon { color: var(--whisky-brown); }
+.bg-whisky:hover { background: var(--whisky-bg); border-color: var(--whisky-brown); }
+
+/* --- TIMELINE --- */
+.timeline-header {
+  padding: 24px 20px 8px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.timeline-list {
+  list-style: none;
+  padding: 0 20px;
+  margin: 0;
+}
+
+.timeline-item {
+  display: flex;
+  align-items: center;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* Add this to public/css/style.css */
+
+.date-header {
+  padding: 24px 0 8px 0; /* Space above, close to items below */
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent-primary); /* Use your orange accent */
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 4px;
+  position: sticky; /* Optional: Makes date stick to top while scrolling */
+  top: 60px; /* Adjust based on your header height */
+  background: var(--bg-app); /* Needed if using sticky */
+  z-index: 5;
+}
+
+/* Tweak timeline-item to align better under headers */
+.timeline-item {
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.05); /* Softer separator */
+}
+
+.time-pill {
+  font-size: 12px;
+  color: var(--text-secondary);
+  width: 50px;
+  font-weight: 500;
+}
+
+.timeline-track {
+  width: 2px;
+  height: 30px;
+  background-color: var(--border-color);
+  margin: 0 16px 0 8px;
+  border-radius: 2px;
+}
+
+.drink-info { flex-grow: 1; }
+.drink-title { font-weight: 600; font-size: 16px; color: var(--text-primary); margin-bottom: 2px; }
+.drink-meta { font-size: 13px; color: var(--text-secondary); }
+
+/* --- BOTTOM NAV (Constrained to App Width) --- */
+.bottom-nav {
+  position: fixed;
+  bottom: 0;
+  width: 100%;
+  max-width: 480px; /* Matches container */
+  background: var(--bg-app);
+  display: flex;
+  justify-content: space-around;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-color);
+  z-index: 100;
+}
+
+.nav-item {
+  background: none;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 8px 16px;
+  border-radius: 8px;
+  transition: color 0.2s;
+}
+
+.nav-item.active { color: var(--accent-primary); background: var(--accent-glow); }
+.nav-item:hover { color: var(--text-primary); }
+.nav-item span { font-size: 24px; margin-bottom: 4px; }
+
+/* --- FAB --- */
+.fab {
+  position: fixed;
+  bottom: 90px;
+  /* Trick to keep FAB inside the 480px layout on wide screens */
+  left: 50%;
+  margin-left: 170px; /* 480px/2 = 240px center, minus button width/margin */
+  
+  background-color: var(--accent-primary);
+  color: #111;
+  border: none;
+  border-radius: 16px;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 15px rgba(240, 147, 43, 0.4);
+  cursor: pointer;
+  z-index: 90;
+  transition: transform 0.2s;
+}
+
+.fab:hover { transform: scale(1.1); }
+.fab span { font-size: 28px; font-weight: bold; }
+
+/* --- DESKTOP SCROLLBAR --- */
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-track { background: var(--bg-body); }
+::-webkit-scrollbar-thumb { background: #444; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #555; }
+
+
+/* --- STATS PAGE STYLES --- */
+
+/* Donut Chart Container */
+.chart-container {
+    height: 220px;
+    width: 100%;
+    position: relative;
+    margin-bottom: 24px;
+}
+
+/* Heatmap Container */
+.heatmap-wrapper {
+    overflow-x: auto; /* Scroll horizontally on small screens */
+    padding-bottom: 10px;
+}
+
+.heatmap-grid {
+    display: grid;
+    grid-template-rows: repeat(7, 12px); /* 7 Days per column */
+    grid-auto-flow: column; /* Fill columns (weeks) first */
+    gap: 3px;
+    width: max-content; /* Ensure it doesn't squish */
+}
+
+.heatmap-cell {
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    background-color: #2A2A2A; /* Level 0 (Empty) */
+}
+
+/* Heatmap Colors (Cosmic Theme) */
+.heatmap-cell.level-0 { background-color: #333333; }
+.heatmap-cell.level-1 { background-color: rgba(240, 147, 43, 0.3); } /* Light */
+.heatmap-cell.level-2 { background-color: rgba(240, 147, 43, 0.6); } /* Moderate */
+.heatmap-cell.level-3 { background-color: rgba(240, 147, 43, 0.8); } /* Heavy */
+.heatmap-cell.level-4 { background-color: #D35400; }               /* Extreme (Red/Orange) */
+
+
+/* --- UTILITY CLASS FOR VISIBILITY --- */
+.hidden {
+  display: none !important;
+}
+
+/* --- DRAWER --- */
+.drawer-overlay {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(0,0,0,0.7); z-index: 2000;
+    display: none; /* Hidden by default */
+}
+.drawer-overlay.open { display: block; }
+
+.drawer {
+    position: fixed; top: 0; left: -280px; width: 260px; height: 100%;
+    background: var(--bg-card); z-index: 2001;
+    transition: left 0.3s ease;
+    padding: 20px;
+    box-shadow: 2px 0 10px rgba(0,0,0,0.5);
+}
+.drawer.open { left: 0; }
+
+.drawer-header { margin-bottom: 30px; }
+.drawer-header h2 { margin: 0; color: var(--accent-primary); }
+.drawer-header p { margin: 0; color: var(--text-secondary); font-size: 12px; }
+
+.drawer-item {
+    background: none; border: none; width: 100%; text-align: left;
+    padding: 12px; color: var(--text-primary); font-size: 14px;
+    display: flex; align-items: center; gap: 12px; cursor: pointer;
+    border-radius: 8px;
+}
+.drawer-item:hover { background: rgba(255,255,255,0.05); }
+.drawer-item.active { background: var(--accent-glow); color: var(--accent-primary); }
