@@ -1,6 +1,24 @@
 // public/js/data/changelogData.js
 export const CHANGELOG_DATA = [
     {
+        version: "v4.6.0 (The Enterprise Architecture Update)",
+        changes: [
+            "<strong>Zero-Read Profiles:</strong> The Clan Player Wiki now loads instantly and efficiently without needing to re-download your entire drink history.",
+            "<strong>Scoreboard Optimization:</strong> Re-engineered the Clan Leaderboard and Hall of Fame to read from a single aggregated server document, reducing app load times and database weight by over 99%.",
+            "<strong>The Ghost Janitor:</strong> Added an automatic background sync that handles drinks logged from older versions of the app, ensuring flawless 'Midnight Math' for everyone.",
+            "<strong>Absolute Truth Sync:</strong> Fixed historical data inconsistencies, catching \"Ghost Drinks\" and permanently locking in true historical volumes and XP."
+        ]
+    },
+    {
+        version: "v4.5.0 (The Persona Album Update)",
+        changes: [
+            "<strong>Persona Album:</strong> You can now collect and view all 8 drinking archetypes! Access the new Persona Album from the side menu to see which ones you've unlocked.",
+            "<strong>Weekly Wrap Overhaul:</strong> Fixed the \"Midnight Math\" bug so late-night drinks properly calculate consistency, and patched the 1% ABV scaling bug.",
+            "<strong>Player Wiki Sync:</strong> The Clan Player Wiki now accurately includes bonus XP from unlocked badges, fixing level mismatches between the log and the clan page.",
+            "<strong>Mythic Animations:</strong> Brought the glowing, pulsing animation for Mythic rarity badges into the Clan Player Wiki."
+        ]
+    },
+    {
         version: "v4.4.0 (The Badges Update)",
         changes: [
             "<strong>The Bar Tab:</strong> Added new badges and formatted the already implemented Trophy Cabinet with a new design.",

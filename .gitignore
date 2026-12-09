@@ -1,3 +1,8 @@
 echo "google_auth.txt" >> .gitignore
 echo "public/credentials.txt" >> .gitignore
 echo "whebhook_key.txt" >> .gitignore
+
+google_auth.txt
+credentials.txt
+public/credentials.txt
+whebhook_key.txt

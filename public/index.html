@@ -1,6 +1,14 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <script>
+      // Force phones to drop the old code and download the new fixes
+      const CURRENT_APP_VERSION = "2.1.0";
+      if (localStorage.getItem('app_version') !== CURRENT_APP_VERSION) {
+          localStorage.setItem('app_version', CURRENT_APP_VERSION);
+          window.location.reload(true); 
+      }
+    </script>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
     <title>Cheers 🍻</title>
@@ -23,15 +31,10 @@
             min-height: 100vh;
             background-color: #1E1E1E; 
             position: relative;
-            /* FIX: Prevent black screen when DevTools open narrows the viewport.
-               The app stays visible even if the window shrinks below any breakpoint. */
+            /* Prevent black screen when DevTools open narrows the viewport */
             display: block !important;
             visibility: visible !important;
             opacity: 1 !important;
-        }
-        /* Ensure no media query can hide the app-view when devtools docks */
-        #app-view, #login-view, #loading-view {
-            min-width: 0 !important;
         }
 
         /* --- FORM STYLES --- */
@@ -165,7 +168,6 @@
         
         <div id="menuOverlay" class="menu-overlay"></div>
         <div id="sideMenu" class="side-menu">
-            <!-- XP Progress Card — populated by levels.js → renderXPBar() — sits at top -->
             <div id="xpProgressContainer"></div>
 
             <div class="menu-header">
@@ -192,12 +194,24 @@
                     <span style="color: var(--accent-primary); font-weight: bold;">Trophy Cabinet</span>
                     <span class="material-symbols-rounded" style="font-size:16px; color: var(--accent-primary);">military_tech</span>
                 </li>
-            </ul>
+                <li class="menu-item" onclick="openPersonaAlbum()">
+                    <span style="color: var(--accent-primary); font-weight: bold;">Persona Album</span>
+                    <span class="material-symbols-rounded" style="font-size:16px; color: var(--accent-primary);">style</span>
+                </li>
 
-            <!-- XP Progress Bar — moved to top, see above -->
+                <li class="menu-item" onclick="window.openBossCabinet()">
+                    <span style="color: #FF1744; font-weight: bold;">Boss Trophies</span>
+                    <span class="material-symbols-rounded" style="font-size:16px; color: #FF1744;">swords</span>
+                </li>
+
+                <li class="menu-item" onclick="window.openWrapped(2026)">
+                    <span style="color: #B388FF; font-weight: bold;">Wrapped 2026</span>
+                    <span class="material-symbols-rounded" style="font-size:16px; color: #B388FF;">auto_awesome</span>
+                </li>
+            </ul>
             
             <div id="appVersionText" style="padding: 20px; text-align: center; color: var(--text-secondary); font-size: 11px; cursor: pointer; user-select: none; -webkit-user-select: none;">
-                Cheers App v4.3.1
+                Cheers App v4.5.0
             </div>
         </div>
 
@@ -265,7 +279,24 @@
             </div>
 
             <div id="page-stats" class="page-content" style="display:none; padding-top: 4px;">
-                
+
+                <div class="card" onclick="window.openWrapped(2026)" style="background:linear-gradient(135deg,#2c1654,#590020,#FF9800); border:1px solid rgba(255,255,255,0.2); cursor:pointer; user-select:none;">
+                    <div style="display:flex; align-items:center; justify-content:space-between;">
+                        <div>
+                            <div style="font-size:10px; text-transform:uppercase; letter-spacing:1.5px; color:rgba(255,255,255,0.8); font-weight:bold;">
+                                Especial Fim de Ano
+                            </div>
+                            <div style="font-size:16px; font-weight:900; color:#fff; margin-top:2px;">
+                                O teu Cheers Wrapped 2026 ✨
+                            </div>
+                            <div style="font-size:11px; color:rgba(255,255,255,0.8); margin-top:2px;">
+                                Toca para rever o teu ano em bebidas.
+                            </div>
+                        </div>
+                        <span class="material-symbols-rounded" style="font-size:36px; color:#fff;">play_circle</span>
+                    </div>
+                </div>
+
                 <div class="card" id="sobrietyCard" style="display:none; border: 1px solid var(--border-color); background: linear-gradient(145deg, #1E1E1E, #252525);">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
                         <span style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px;">
@@ -343,6 +374,30 @@
                     <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color: var(--text-secondary); margin-bottom:16px;">Preferences</div>
                     <div id="preferences-container"></div>
                 </div>
+
+                <div class="card" style="background:linear-gradient(145deg,#1a1a1a,#252525);
+                     border:1px solid var(--border-color); cursor:pointer; user-select:none;"
+                     onclick="window.openPersonaCard()">
+                    <div style="display:flex; align-items:center; justify-content:space-between;">
+                        <div>
+                            <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px;
+                                        color:var(--text-secondary); margin-bottom:4px;">
+                                Weekly Persona
+                            </div>
+                            <div style="font-size:14px; font-weight:bold; color:var(--text-primary);">
+                                Who were you this week?
+                            </div>
+                            <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">
+                                Your drinking style, analysed.
+                            </div>
+                        </div>
+                        <span class="material-symbols-rounded"
+                              style="font-size:36px; color:var(--accent-primary); opacity:0.7;">
+                            psychology
+                        </span>
+                    </div>
+                </div>
+
             </div>
 
             <div id="page-clan" class="page-content" style="display:none;">
@@ -520,6 +575,13 @@
                     <button class="btn-primary" style="flex: 1; background: var(--bg-card); color: var(--text-primary);" onclick="document.getElementById('pinModal').style.display='none'">Cancel</button>
                     <button id="btnUnlockVault" class="btn-primary" style="flex: 1; margin: 0;">Unlock</button>
                 </div>
+
+                <div style="margin-top: 24px; padding-top: 20px; border-top: 1px dashed var(--border-color);">
+                    <p style="font-size: 10px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 10px;">Admin Tools</p>
+                    <button class="btn-primary" style="background: #111; color: var(--accent-primary); border: 1px solid var(--accent-primary); font-size: 12px; padding: 10px;" onclick="window.runPersonaTimeMachine()">
+                        <span class="material-symbols-rounded" style="font-size: 14px; vertical-align: text-bottom;">update</span> Sync Past Personas
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -546,6 +608,6 @@
 
     </div>
 
-    <script type="module" src="js/app.js"></script>
+    <script type="module" src="js/app.js?v=469"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 // public/js/ui/stats.js
-import { parseDate, getAdjustedDate } from './shared.js?v=408';
+// RULE: NO ?v= tags — causes Firebase double-init black screen on F5
+import { parseDate, getAdjustedDate } from './shared.js';
 
 // --- STATE ---
 let rankingMode = 'intensity'; 
@@ -215,9 +216,15 @@ function renderRankings(drinks) {
     list.innerHTML = "";
 
     const dailyStats = {};
+    const toLocalKey2 = (dateObj) => {
+        const y = dateObj.getFullYear();
+        const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+        const d = String(dateObj.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    };
     drinks.forEach(d => {
         const adjusted = getAdjustedDate(parseDate(d.timestamp));
-        const dateKey = adjusted.toISOString().split('T')[0]; 
+        const dateKey = toLocalKey2(adjusted);
         const displayDate = adjusted.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
         if(!dailyStats[dateKey]) {
@@ -288,10 +295,21 @@ function renderHeatmap(drinks, displayYear) {
     heatmapContainer.style.padding = "0 4px";
     
     const intensityMap = {};
+    // Helper: build a YYYY-MM-DD key from LOCAL date components.
+    // NEVER use .toISOString() here — it converts to UTC and in timezones
+    // east of UTC it shifts the date back by 1-2 hours, splitting a single
+    // adjusted session across two different keys.
+    const toLocalKey = (dateObj) => {
+        const y = dateObj.getFullYear();
+        const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+        const d = String(dateObj.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    };
+
     drinks.forEach(d => {
-        const dateObj = getAdjustedDate(parseDate(d.timestamp)); 
-        if(dateObj.getFullYear() === displayYear) {
-            const key = dateObj.toISOString().split('T')[0];
+        const dateObj = getAdjustedDate(parseDate(d.timestamp));
+        if (dateObj.getFullYear() === displayYear) {
+            const key = toLocalKey(dateObj);
             intensityMap[key] = (intensityMap[key] || 0) + (d.volume || 0);
         }
     });
@@ -329,7 +347,10 @@ function renderHeatmap(drinks, displayYear) {
             box.style.borderRadius = "1px";
 
             if (isValidDate) {
-                const key = d.toISOString().split('T')[0];
+                // Build key from LOCAL date components to match intensityMap exactly.
+                // new Date(year, month, day) is local midnight, but .toISOString() would
+                // convert it to UTC and produce the previous day's date in UTC+1/+2.
+                const key = toLocalKey(d);
                 const vol = intensityMap[key] || 0;
                 
                 if (vol === 0) box.style.background = '#2A2A2A'; 

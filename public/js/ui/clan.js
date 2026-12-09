@@ -1,14 +1,10 @@
 // public/js/ui/clan.js
-// RULES ENFORCED:
-//   - NO ?v= tags on imports (double-singleton crash)
-//   - All onSnapshot calls have error callbacks (logout race condition)
-//   - auth.currentUser guard at top of renderClanView (logout crash)
-
-import { createClan, joinClan, subscribeToClan, getLocalClan, setLocalClan, subscribeToClanFeed, leaveClan, triggerHappyHour } from '../db.js';
+import { createClan, joinClan, subscribeToClan, getLocalClan, setLocalClan, subscribeToClanFeed, leaveClan, triggerHappyHour, runTruthSync, spawnBoss, cancelBossRaid } from '../db.js';
 import { auth, canSeeFeature } from '../auth.js';
 import { getAdjustedDate } from './shared.js';
 import { BADGES_CONFIG } from './badges.js';
-import { calculateXP, getLevelInfo } from './levels.js';
+import { calculateXP, calculateBadgeXP, getLevelInfo } from './levels.js';
+import { BOSSES_CONFIG } from './bosses.js';
 
 let currentUnsubClan = null;
 let currentUnsubFeed = null;
@@ -17,11 +13,10 @@ let clanRankMode     = 'month';
 let cachedClanData   = null;
 let cachedDrinks     = [];
 
-// GOD MODE STATE
 let bookieModeActive = false;
+let showBossArena    = true; 
 
 export function renderClanView() {
-    // Guard: don't try to read DB during logout reload cycle
     if (!auth.currentUser) return;
 
     const container = document.getElementById('page-clan');
@@ -46,32 +41,25 @@ function getUserBadgeEmojis(clanData, uid) {
     }).join('');
 }
 
-// --- HELPER: GET REIGNING CHAMPION ---
-function getReigningChamp(drinks) {
+function getReigningChamp(clanData) {
     const now    = getAdjustedDate(new Date());
     let pYear    = now.getFullYear();
     let pMonth   = now.getMonth() - 1;
 
     if (pMonth < 0) { pMonth = 11; pYear--; }
 
-    const scores = {};
-    drinks.forEach(d => {
-        if (!d.uid) return;
-        const dDate = getAdjustedDate(d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp));
-        if (dDate.getFullYear() === pYear && dDate.getMonth() === pMonth) {
-            if (!scores[d.uid]) scores[d.uid] = 0;
-            scores[d.uid] += Number(d.volume) || 0;
-        }
-    });
-
     let topUid = null, maxVol = 0;
-    for (const [uid, vol] of Object.entries(scores)) {
-        if (vol > maxVol) { maxVol = vol; topUid = uid; }
+
+    if (clanData.stats && clanData.stats[pYear] && clanData.stats[pYear][pMonth]) {
+        const monthStats = clanData.stats[pYear][pMonth];
+        for (const [uid, vol] of Object.entries(monthStats)) {
+            if (uid === 'total') continue; 
+            if (vol > maxVol) { maxVol = vol; topUid = uid; }
+        }
     }
     return { uid: topUid, volume: maxVol, monthIndex: pMonth };
 }
 
-// --- VIEW 1: THE LOBBY ---
 function renderLobby(container) {
     container.innerHTML = `
         <div class="card" style="text-align:center; padding:40px 20px;">
@@ -119,12 +107,10 @@ function renderLobby(container) {
     };
 }
 
-// --- VIEW 2: THE DASHBOARD ---
 function renderDashboard(container, clanCode) {
     const showHof    = true;
     const showBookie = true;
 
-    // God-Mode Only
     const showRadar      = canSeeFeature(auth.currentUser, 'partyRadar');
     const showHappyHour  = canSeeFeature(auth.currentUser, 'happyHour');
     const hasGodControls = showHappyHour || showRadar;
@@ -137,7 +123,7 @@ function renderDashboard(container, clanCode) {
             <span style="font-size:10px; font-weight:bold; color:#FFD700;
                          text-transform:uppercase; letter-spacing:1px; margin-right:4px;">VIP</span>
             ${showHappyHour ? `<button id="btnTriggerHH" style="background:var(--bg-card); border:1px solid #E91E63; color:#E91E63; padding:6px 10px; border-radius:12px; font-size:11px; font-weight:bold; cursor:pointer; flex-shrink:0; transition:all 0.2s;">🍻 Happy Hour</button>` : ''}
-            ${showRadar      ? `<button id="btnOpenRadar" style="background:var(--bg-card); border:1px solid #00BCD4; color:#00BCD4; padding:6px 10px; border-radius:12px; font-size:11px; font-weight:bold; cursor:pointer; flex-shrink:0; transition:all 0.2s;">📡 Party Radar</button>` : ''}
+            <button id="btnOpenBossSpawner" style="background:var(--bg-card); border:1px solid #9C27B0; color:#9C27B0; padding:6px 10px; border-radius:12px; font-size:11px; font-weight:bold; cursor:pointer; flex-shrink:0; transition:all 0.2s;">👾 Summon Boss</button>
         </div>` : ''}
 
         <div id="happyHourBannerContainer"></div>
@@ -163,36 +149,25 @@ function renderDashboard(container, clanCode) {
             </div>
         </div>
 
-        <div class="card">
-            <div class="toggle-container" style="margin-bottom:15px;">
-                <button class="toggle-btn" id="btnFilter24h">24h</button>
-                <button class="toggle-btn active" id="btnFilterMonth">Month</button>
-                <button class="toggle-btn" id="btnFilterYear">Year</button>
-            </div>
-
-            <div id="reigningChampContainer" style="margin-bottom:15px;"></div>
-
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                <span id="lbTitle" style="font-size:11px; text-transform:uppercase;
-                                          letter-spacing:1px; color:var(--text-secondary);">Leaderboard</span>
-
-                <div style="display:flex; align-items:center; gap:10px;">
-                    ${showBookie ? `
-                    <button id="btnToggleBookie" style="display:flex; align-items:center; gap:4px;
-                        background:${bookieModeActive ? '#E91E63' : 'transparent'};
-                        border:1px solid #E91E63; color:${bookieModeActive ? '#fff' : '#E91E63'};
-                        padding:4px 10px; border-radius:12px; cursor:pointer; font-size:9px;
-                        font-weight:bold; letter-spacing:0.5px; transition:all 0.2s;">
-                        <span class="material-symbols-rounded" style="font-size:12px;">insights</span>
-                        BOOKIE: ${bookieModeActive ? 'ON' : 'OFF'}
-                    </button>` : ''}
-                    <span style="font-size:11px; color:var(--accent-primary);">Live</span>
-                </div>
-            </div>
-            <ul id="memberList" class="ranking-list">
-                <li style="text-align:center; color:var(--text-secondary); padding:20px;">Loading stats...</li>
-            </ul>
+        <div class="card" id="clanMainContentArea">
+            <div style="text-align:center; padding:20px; color:var(--text-secondary);">Loading Arena...</div>
         </div>
+
+        ${hasGodControls ? `
+        <div class="card" style="background:linear-gradient(145deg, #1a1a1a, #222); border:1px dashed var(--accent-primary); margin-bottom: 15px;">
+            <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--accent-primary); margin-bottom:10px; font-weight:bold; display:flex; align-items:center; gap:4px;">
+                <span class="material-symbols-rounded" style="font-size:14px;">admin_panel_settings</span> Clan Management
+            </div>
+            <div style="display:flex; gap:10px;">
+                ${showRadar ? `<button id="btnOpenRadar" style="flex:1; background:var(--bg-card); border:1px solid #00BCD4; color:#00BCD4; padding:10px; border-radius:12px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s; display:flex; align-items:center; justify-content:center; gap:5px;">
+                    <span class="material-symbols-rounded" style="font-size:16px;">radar</span> Party Radar
+                </button>` : ''}
+                <button id="btnForceSync" style="flex:1; background:var(--bg-card); border:1px solid #4CAF50; color:#4CAF50; padding:10px; border-radius:12px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s; display:flex; align-items:center; justify-content:center; gap:5px;">
+                    <span class="material-symbols-rounded" style="font-size:16px;">sync</span> Force Sync
+                </button>
+            </div>
+        </div>
+        ` : ''}
 
         <div class="card">
             <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px;
@@ -201,9 +176,22 @@ function renderDashboard(container, clanCode) {
         </div>
     `;
 
-    // --- BIND CONTROLS ---
     if (showHof)       document.getElementById('btnOpenHof').onclick   = openClanHallOfFame;
-    if (showRadar)     document.getElementById('btnOpenRadar').onclick  = openPartyRadar;
+    
+    if (hasGodControls) {
+        const btnBoss = document.getElementById('btnOpenBossSpawner');
+        if (btnBoss) btnBoss.onclick = openBossSpawner;
+
+        const btnRadar = document.getElementById('btnOpenRadar');
+        if (btnRadar) btnRadar.onclick = openPartyRadar;
+
+        const btnSync = document.getElementById('btnForceSync');
+        if (btnSync) btnSync.onclick = () => {
+            if (confirm("Run the Absolute Truth Sync to catch uncounted drinks from legacy apps?")) {
+                runTruthSync();
+            }
+        };
+    }
 
     if (showHappyHour) {
         document.getElementById('btnTriggerHH').onclick = () => {
@@ -217,48 +205,6 @@ function renderDashboard(container, clanCode) {
         };
     }
 
-    if (showBookie) {
-        const btnBookie = document.getElementById('btnToggleBookie');
-        btnBookie.onclick = () => {
-            bookieModeActive = !bookieModeActive;
-            btnBookie.style.background = bookieModeActive ? '#E91E63' : 'transparent';
-            btnBookie.style.color      = bookieModeActive ? '#fff'    : '#E91E63';
-            btnBookie.innerHTML        = `<span class="material-symbols-rounded" style="font-size:12px;">insights</span> BOOKIE: ${bookieModeActive ? 'ON' : 'OFF'}`;
-
-            if (clanRankMode !== 'month' && bookieModeActive) {
-                document.getElementById('btnFilterMonth').click();
-            } else {
-                renderLeaderboard(cachedClanData, cachedDrinks);
-            }
-        };
-    }
-
-    const btn24h    = document.getElementById('btnFilter24h');
-    const btnMonth  = document.getElementById('btnFilterMonth');
-    const btnYear   = document.getElementById('btnFilterYear');
-
-    function updateFilterUI(mode) {
-        clanRankMode = mode;
-        btn24h.classList.toggle('active', mode === '24h');
-        btnMonth.classList.toggle('active', mode === 'month');
-        btnYear.classList.toggle('active', mode === 'year');
-
-        if (showBookie && mode !== 'month') {
-            bookieModeActive = false;
-            const bb = document.getElementById('btnToggleBookie');
-            if (bb) {
-                bb.style.background = 'transparent';
-                bb.style.color      = '#E91E63';
-                bb.innerHTML        = `<span class="material-symbols-rounded" style="font-size:12px;">insights</span> BOOKIE: OFF`;
-            }
-        }
-        if (cachedClanData && cachedDrinks) renderLeaderboard(cachedClanData, cachedDrinks);
-    }
-
-    btn24h.onclick  = () => updateFilterUI('24h');
-    btnMonth.onclick = () => updateFilterUI('month');
-    btnYear.onclick  = () => updateFilterUI('year');
-
     document.getElementById('btnLeaveClan').onclick = async () => {
         if (confirm("Are you sure you want to leave this clan?")) {
             await leaveClan(clanCode, auth.currentUser.uid);
@@ -266,10 +212,8 @@ function renderDashboard(container, clanCode) {
         }
     };
 
-    // Unsubscribe previous listeners before creating new ones
     if (currentUnsubClan) currentUnsubClan();
 
-    // RULE: subscribeToClan — always include error callback
     currentUnsubClan = subscribeToClan(clanCode, (clanData) => {
         if (!clanData) return setLocalClan(null);
 
@@ -281,13 +225,11 @@ function renderDashboard(container, clanCode) {
 
         if (currentUnsubFeed) currentUnsubFeed();
 
-        // RULE: subscribeToClanFeed — always include error callback
         currentUnsubFeed = subscribeToClanFeed(clanData.members, (allDrinks) => {
             cachedDrinks = allDrinks;
-            renderLeaderboard(clanData, allDrinks);
+            updateMainContentArea(clanData, allDrinks);
             renderFeed(clanData, allDrinks);
         }, (error) => {
-            // Silently absorb — this fires on logout when auth tokens are revoked
             console.warn("ClanFeed snapshot error (likely logout):", error.code);
         });
     }, (error) => {
@@ -295,7 +237,377 @@ function renderDashboard(container, clanCode) {
     });
 }
 
-// --- GLOBAL HAPPY HOUR STYLING ---
+function openBossSpawner() {
+    let modal = document.getElementById('bossSpawnerModal');
+    if (!modal) {
+        modal           = document.createElement('div');
+        modal.id        = 'bossSpawnerModal';
+        modal.className = 'modal-overlay';
+        document.querySelector('.app-container').appendChild(modal);
+    }
+
+    const hasActiveBoss = cachedClanData && cachedClanData.activeBoss && cachedClanData.activeBoss.status === "active";
+
+    modal.innerHTML = `
+        <div class="modal-content" style="border:2px solid #9C27B0; max-width:350px;">
+            <div class="modal-header">
+                <span class="modal-title" style="color:#9C27B0; display:flex; align-items:center; gap:8px;">
+                    <span class="material-symbols-rounded">swords</span> Summon Raid
+                </span>
+                <button class="modal-close" onclick="document.getElementById('bossSpawnerModal').style.display='none'">
+                    <span class="material-symbols-rounded">close</span>
+                </button>
+            </div>
+            <div style="margin-top: 10px;">
+                <p style="font-size: 10px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px;">Select Clan Boss</p>
+                <div style="display:flex; flex-direction: column; gap:10px; margin-bottom:20px;">
+                    <select id="bossSelect" class="form-input" style="padding:10px; font-size:14px; width:100%;">
+                        <option value="kraken">🦑 The Kraken</option>
+                        <option value="elementalist">🔥 Spirit Elementalist</option>
+                        <option value="wraith">🦇 Midnight Wraith</option>
+                        <option value="glutton">🥖 The Glutton</option>
+                        <option value="chimera">🎭 The Chimera</option>
+                        <option value="hivemind">🧠 The Hive Mind</option>
+                    </select>
+                    <select id="bossDiff" class="form-input" style="padding:10px; font-size:14px; width:100%;">
+                        <option value="0.75">Easy (0.75x HP)</option>
+                        <option value="1" selected>Normal (1x HP)</option>
+                        <option value="1.5">Hard (1.5x HP)</option>
+                    </select>
+                </div>
+                <button class="btn-primary" style="background: #E91E63; color: white; border: none; font-size: 14px; padding: 12px; width:100%; margin-bottom: 10px;" 
+                        onclick="window._summonBoss(); document.getElementById('bossSpawnerModal').style.display='none';">
+                    Summon Boss Raid (48h)
+                </button>
+                ${hasActiveBoss ? `
+                <button class="btn-primary" style="background: transparent; border: 1px solid #F44336; color: #F44336; font-size: 12px; padding: 10px; width:100%;" 
+                        onclick="window._cancelBoss(); document.getElementById('bossSpawnerModal').style.display='none';">
+                    Cancel Active Raid
+                </button>` : ''}
+            </div>
+        </div>
+    `;
+    modal.style.display = 'flex';
+    modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+}
+
+function updateMainContentArea(clanData, drinks) {
+    const area = document.getElementById('clanMainContentArea');
+    if (!area) return;
+
+    const hasActiveBoss = clanData.activeBoss && clanData.activeBoss.status === "active";
+
+    if (hasActiveBoss) {
+        area.innerHTML = `
+            <div style="display:flex; justify-content:center; margin-bottom: 15px;">
+                <div style="background: var(--bg-app); border-radius: 12px; padding: 4px; display: inline-flex; border: 1px solid var(--border-color);">
+                    <button id="btnToggleBoss" style="background: ${showBossArena ? '#E91E63' : 'transparent'}; color: ${showBossArena ? '#fff' : 'var(--text-secondary)'}; border: none; padding: 6px 16px; border-radius: 8px; font-size: 11px; font-weight: bold; cursor: pointer; transition: all 0.2s; display:flex; align-items:center; gap:4px;">
+                        <span class="material-symbols-rounded" style="font-size:14px;">swords</span> Raid
+                    </button>
+                    <button id="btnToggleLeaderboard" style="background: ${!showBossArena ? 'var(--accent-primary)' : 'transparent'}; color: ${!showBossArena ? '#000' : 'var(--text-secondary)'}; border: none; padding: 6px 16px; border-radius: 8px; font-size: 11px; font-weight: bold; cursor: pointer; transition: all 0.2s; display:flex; align-items:center; gap:4px;">
+                        <span class="material-symbols-rounded" style="font-size:14px;">leaderboard</span> Ranks
+                    </button>
+                </div>
+            </div>
+            <div id="clanSubArea"></div>
+        `;
+
+        document.getElementById('btnToggleBoss').onclick = () => {
+            showBossArena = true;
+            updateMainContentArea(clanData, drinks);
+        };
+        document.getElementById('btnToggleLeaderboard').onclick = () => {
+            showBossArena = false;
+            updateMainContentArea(clanData, drinks);
+        };
+
+        const subArea = document.getElementById('clanSubArea');
+        if (showBossArena) {
+            renderBossArena(subArea, clanData);
+        } else {
+            renderStandardLeaderboard(subArea, clanData, drinks);
+        }
+    } else {
+        showBossArena = true; 
+        renderStandardLeaderboard(area, clanData, drinks);
+    }
+}
+
+function renderBossArena(area, clanData) {
+    const boss = clanData.activeBoss;
+    const hpPercent = Math.max(0, Math.min(100, (boss.currentHp / boss.maxHp) * 100));
+    
+    let timeRemaining = boss.endsAt - Date.now();
+    let timeString = "Raid Over";
+    let timeColor = "#FF5252";
+    
+    if (timeRemaining > 0) {
+        const hrs = Math.floor(timeRemaining / (1000 * 60 * 60));
+        const mins = Math.floor((timeRemaining % (1000 * 60 * 60)) / (1000 * 60));
+        timeString = `${hrs}h ${mins}m remaining`;
+        timeColor = hrs < 12 ? "#FFC107" : "var(--text-secondary)";
+    }
+
+    let dmgListHTML = '';
+    if (boss.damageLeaderboard) {
+        const sortedDmg = Object.entries(boss.damageLeaderboard).sort((a, b) => b[1] - a[1]);
+        dmgListHTML = sortedDmg.map(([uid, dmg], idx) => {
+            const name = clanData.memberNames[uid] || "Unknown";
+            const rankColor = idx === 0 ? '#FFD700' : 'var(--text-secondary)';
+            return `
+            <li style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
+                <span><span style="color:${rankColor}; width:20px; display:inline-block;">#${idx+1}</span> ${name}</span>
+                <span style="font-weight:bold; color:var(--accent-primary);">${Math.round(dmg)} DMG</span>
+            </li>`;
+        }).join('');
+    }
+    if (!dmgListHTML) dmgListHTML = `<li style="text-align:center; padding:10px; color:var(--text-secondary); font-size:12px;">No damage dealt yet!</li>`;
+
+    area.innerHTML = `
+        <div style="position:relative; text-align:center; padding-bottom:15px; border-bottom:1px solid var(--border-color); margin-bottom:15px;">
+            
+            <button onclick="window._showBossInfo('${boss.id}')" style="position:absolute; top:0; right:0; background:var(--bg-card); border:1px solid var(--border-color); color:var(--text-secondary); width:32px; height:32px; border-radius:16px; cursor:pointer; display:flex; align-items:center; justify-content:center; box-shadow:0 2px 5px rgba(0,0,0,0.2); transition:all 0.2s;" title="Boss Intel">
+                <span class="material-symbols-rounded" style="font-size:18px;">help</span>
+            </button>
+            
+            <div style="font-size:10px; text-transform:uppercase; letter-spacing:2px; color:#E91E63; font-weight:bold; margin-bottom:5px;">⚠️ Active Boss Raid ⚠️</div>
+            <div style="font-size:54px; margin:10px 0;">${boss.icon}</div>
+            <h3 style="margin:0 0 5px 0; color:var(--text-primary); font-size:20px;">${boss.name}</h3>
+            <p style="font-size:11px; color:var(--text-secondary); margin:0 0 15px 0; line-height:1.4;">${boss.description}</p>
+            
+            <div style="font-size:11px; font-weight:bold; color:${timeColor}; margin-bottom:5px;">
+                <span class="material-symbols-rounded" style="font-size:14px; vertical-align:text-bottom;">timer</span> ${timeString}
+            </div>
+
+            <div style="width:100%; height:16px; background:#111; border-radius:8px; border:1px solid #333; overflow:hidden; position:relative;">
+                <div style="width:${hpPercent}%; height:100%; background:linear-gradient(90deg, #E91E63, #FF4081); transition:width 0.5s ease;"></div>
+                <div style="position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:bold; text-shadow:0 1px 2px black;">
+                    ${Math.round(boss.currentHp)} / ${boss.maxHp} HP
+                </div>
+            </div>
+        </div>
+
+        <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--text-secondary); margin-bottom:10px;">Raid Damage Leaders</div>
+        <ul style="list-style:none; margin:0; padding:0; font-size:13px;">
+            ${dmgListHTML}
+        </ul>
+    `;
+}
+
+window._showBossInfo = (bossId) => {
+    const config = BOSSES_CONFIG[bossId];
+    if(!config) return;
+    
+    let modal = document.getElementById('bossInfoModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'bossInfoModal';
+        modal.className = 'modal-overlay';
+        document.querySelector('.app-container').appendChild(modal);
+    }
+
+    modal.innerHTML = `
+        <div class="modal-content" style="border:2px solid #E91E63; max-width:350px;">
+            <div class="modal-header">
+                <span class="modal-title" style="color:#E91E63; display:flex; align-items:center; gap:8px;">
+                    <span class="material-symbols-rounded">menu_book</span> Raid Intel
+                </span>
+                <button class="modal-close" onclick="document.getElementById('bossInfoModal').style.display='none'">
+                    <span class="material-symbols-rounded">close</span>
+                </button>
+            </div>
+            <div style="text-align:center; padding: 15px 0;">
+                <div style="font-size:48px; margin-bottom:10px;">${config.icon}</div>
+                <h3 style="margin:0 0 5px 0; color:var(--text-primary); font-size:20px;">${config.name}</h3>
+                <p style="font-size:12px; color:var(--text-secondary); margin:0 0 15px 0; line-height:1.4;">${config.desc}</p>
+            </div>
+            
+            <div style="background:rgba(255,255,255,0.05); padding:12px; border-radius:8px; margin-bottom:10px;">
+                <div style="font-size:10px; text-transform:uppercase; color:var(--text-secondary); letter-spacing:1px; margin-bottom:4px;">Mechanics</div>
+                <div style="font-size:12px; color:var(--text-primary); line-height:1.4;">${config.mechanics}</div>
+            </div>
+            
+            <div style="background:rgba(233,30,99,0.1); padding:12px; border-radius:8px; border:1px solid rgba(233,30,99,0.3);">
+                <div style="font-size:10px; text-transform:uppercase; color:#E91E63; letter-spacing:1px; margin-bottom:4px; font-weight:bold;">Weakness</div>
+                <div style="font-size:12px; color:var(--text-primary); line-height:1.4;">${config.weakness}</div>
+            </div>
+        </div>
+    `;
+    modal.style.display = 'flex';
+    modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+};
+
+function renderStandardLeaderboard(area, clanData, drinks) {
+    area.innerHTML = `
+        <div class="toggle-container" style="margin-bottom:15px;">
+            <button class="toggle-btn" id="btnFilter24h">24h</button>
+            <button class="toggle-btn active" id="btnFilterMonth">Month</button>
+            <button class="toggle-btn" id="btnFilterYear">Year</button>
+        </div>
+        <div id="reigningChampContainer" style="margin-bottom:15px;"></div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <span id="lbTitle" style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--text-secondary);">Leaderboard</span>
+            <div style="display:flex; align-items:center; gap:10px;">
+                <button id="btnToggleBookie" style="display:flex; align-items:center; gap:4px; background:${bookieModeActive ? '#E91E63' : 'transparent'}; border:1px solid #E91E63; color:${bookieModeActive ? '#fff' : '#E91E63'}; padding:4px 10px; border-radius:12px; cursor:pointer; font-size:9px; font-weight:bold; letter-spacing:0.5px; transition:all 0.2s;">
+                    <span class="material-symbols-rounded" style="font-size:12px;">insights</span> BOOKIE: ${bookieModeActive ? 'ON' : 'OFF'}
+                </button>
+                <span style="font-size:11px; color:var(--accent-primary);">Live</span>
+            </div>
+        </div>
+        <ul id="memberList" class="ranking-list"></ul>
+    `;
+    
+    document.getElementById('btnFilter24h').onclick  = () => updateFilterUI('24h', clanData, drinks);
+    document.getElementById('btnFilterMonth').onclick = () => updateFilterUI('month', clanData, drinks);
+    document.getElementById('btnFilterYear').onclick  = () => updateFilterUI('year', clanData, drinks);
+    
+    document.getElementById('btnToggleBookie').onclick = () => {
+        bookieModeActive = !bookieModeActive;
+        const btnBookie = document.getElementById('btnToggleBookie');
+        btnBookie.style.background = bookieModeActive ? '#E91E63' : 'transparent';
+        btnBookie.style.color      = bookieModeActive ? '#fff'    : '#E91E63';
+        btnBookie.innerHTML        = `<span class="material-symbols-rounded" style="font-size:12px;">insights</span> BOOKIE: ${bookieModeActive ? 'ON' : 'OFF'}`;
+
+        if (clanRankMode !== 'month' && bookieModeActive) {
+            document.getElementById('btnFilterMonth').click();
+        } else {
+            renderLeaderboard(clanData, drinks);
+        }
+    };
+
+    const btn24h    = document.getElementById('btnFilter24h');
+    const btnMonth  = document.getElementById('btnFilterMonth');
+    const btnYear   = document.getElementById('btnFilterYear');
+    btn24h.classList.toggle('active', clanRankMode === '24h');
+    btnMonth.classList.toggle('active', clanRankMode === 'month');
+    btnYear.classList.toggle('active', clanRankMode === 'year');
+
+    renderLeaderboard(clanData, drinks);
+}
+
+function updateFilterUI(mode, clanData, drinks) {
+    clanRankMode = mode;
+    document.getElementById('btnFilter24h').classList.toggle('active', mode === '24h');
+    document.getElementById('btnFilterMonth').classList.toggle('active', mode === 'month');
+    document.getElementById('btnFilterYear').classList.toggle('active', mode === 'year');
+
+    if (mode !== 'month') {
+        bookieModeActive = false;
+        const bb = document.getElementById('btnToggleBookie');
+        if (bb) {
+            bb.style.background = 'transparent';
+            bb.style.color      = '#E91E63';
+            bb.innerHTML        = `<span class="material-symbols-rounded" style="font-size:12px;">insights</span> BOOKIE: OFF`;
+        }
+    }
+    renderLeaderboard(clanData, drinks);
+}
+
+function renderLeaderboard(clanData, drinks) {
+    if (!auth.currentUser) return;
+
+    const list             = document.getElementById('memberList');
+    const lbTitle          = document.getElementById('lbTitle');
+    const reigningContainer = document.getElementById('reigningChampContainer');
+
+    if (!list) return;
+
+    const reigningChamp = getReigningChamp(clanData);
+
+    if (reigningContainer) {
+        if (reigningChamp.uid && clanRankMode === 'month') {
+            const cName = clanData.memberNames[reigningChamp.uid] || "Unknown";
+            reigningContainer.innerHTML = `
+                <div style="background:linear-gradient(90deg,rgba(255,215,0,0.08),transparent);
+                            border:1px solid rgba(255,215,0,0.3); border-radius:8px;
+                            padding:8px 12px; display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:18px;">👑</span>
+                    <div>
+                        <div style="font-size:10px; color:#FFD700; font-weight:bold;
+                                    text-transform:uppercase; letter-spacing:0.5px;">Reigning Champ</div>
+                        <div style="font-size:13px; font-weight:bold; color:var(--text-primary);">${cName}</div>
+                    </div>
+                    <div style="margin-left:auto; font-size:12px; color:#FFD700; font-weight:bold;">
+                        ${(reigningChamp.volume / 1000).toFixed(1)} L
+                    </div>
+                </div>
+            `;
+        } else {
+            reigningContainer.innerHTML = '';
+        }
+    }
+
+    const scores = {};
+    const nowReal       = new Date();
+    const todayAdjusted = getAdjustedDate(nowReal);
+    const currentYear   = todayAdjusted.getFullYear();
+    const currentMonth  = todayAdjusted.getMonth();
+
+    if (clanRankMode === 'year')       lbTitle.innerText = `Leaderboard (${currentYear})`;
+    else if (clanRankMode === 'month') lbTitle.innerText = `Leaderboard (${todayAdjusted.toLocaleString('default', { month: 'long' })})`;
+    else                               lbTitle.innerText = `Leaderboard (Last 24h)`;
+
+    let bookieMultiplier = 1;
+    if (bookieModeActive && clanRankMode === 'month') {
+        const daysPassed  = Math.max(1, todayAdjusted.getDate());
+        const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+        bookieMultiplier  = daysInMonth / daysPassed;
+    }
+
+    clanData.members.forEach(uid => {
+        let vol = 0;
+        if (clanRankMode === 'year') {
+            vol = clanData.stats?.[currentYear]?.total?.[uid] || 0;
+        } 
+        else if (clanRankMode === 'month') {
+            vol = clanData.stats?.[currentYear]?.[currentMonth]?.[uid] || 0;
+        } 
+        else if (clanRankMode === '24h') {
+            drinks.forEach(d => {
+                if (d.uid === uid) {
+                    const dDateReal = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
+                    if ((nowReal - dDateReal) / (1000 * 60 * 60) <= 24) vol += (Number(d.volume) || 0);
+                }
+            });
+        }
+        scores[uid] = vol;
+    });
+
+    const leaderboard = clanData.members.map(uid => ({
+        uid,
+        name:    clanData.memberNames[uid] || "Unknown",
+        volume:  bookieModeActive ? (scores[uid] * bookieMultiplier) : scores[uid],
+        badges:  getUserBadgeEmojis(clanData, uid)
+    })).sort((a, b) => b.volume - a.volume);
+
+    list.innerHTML = leaderboard.map((player, index) => {
+        const isMe       = (player.uid === auth.currentUser.uid) ? " <span style='opacity:0.5'>(You)</span>" : "";
+        const rankColor  = index === 0 ? '#FFD700' : (index === 1 ? '#C0C0C0' : (index === 2 ? '#CD7F32' : 'var(--accent-primary)'));
+        const medal      = index === 0 ? '👑 ' : '';
+        const volLiters  = (player.volume / 1000).toFixed(1);
+        const volDisplay = bookieModeActive
+            ? `<span style="font-size:10px; color:#E91E63; margin-right:6px;">PROJ:</span>${volLiters} L`
+            : `${volLiters} L`;
+
+        const isReigningChamp = (player.uid === reigningChamp.uid);
+        const nameColor = isReigningChamp ? '#FFD700' : 'var(--text-primary)';
+        const rowBg     = isReigningChamp ? 'background:linear-gradient(90deg,rgba(255,215,0,0.05) 0%,transparent 100%);' : '';
+
+        return `
+        <li class="ranking-item" style="${rowBg}">
+            <span class="ranking-rank" style="color:${rankColor}; width:30px;">#${index + 1}</span>
+            <span class="ranking-date"
+                  style="color:${nameColor}; font-weight:bold; display:flex; align-items:center;
+                         gap:4px; cursor:pointer; flex:1;"
+                  onclick="window._openPlayerWiki && window._openPlayerWiki('${player.uid}')">
+                ${medal}${player.name}${isMe}
+                <span style="font-size:14px; margin-left:4px; letter-spacing:2px;">${player.badges}</span>
+            </span>
+            <span class="ranking-val" style="font-family:monospace;">${volDisplay}</span>
+        </li>`;
+    }).join('');
+}
+
 function checkHappyHourState(clanData) {
     const bannerContainer = document.getElementById('happyHourBannerContainer');
     const btnTriggerHH    = document.getElementById('btnTriggerHH');
@@ -343,176 +655,30 @@ function checkHappyHourState(clanData) {
     }
 }
 
-// --- LEADERBOARD & REIGNING CHAMP ---
-function renderLeaderboard(clanData, drinks) {
-    // Guard: clan page may render during logout cycle
-    if (!auth.currentUser) return;
-
-    const list             = document.getElementById('memberList');
-    const lbTitle          = document.getElementById('lbTitle');
-    const reigningContainer = document.getElementById('reigningChampContainer');
-
-    if (!list) return;
-
-    const reigningChamp = getReigningChamp(drinks);
-
-    if (reigningContainer) {
-        if (reigningChamp.uid && clanRankMode === 'month') {
-            const cName = clanData.memberNames[reigningChamp.uid] || "Unknown";
-            reigningContainer.innerHTML = `
-                <div style="background:linear-gradient(90deg,rgba(255,215,0,0.08),transparent);
-                            border:1px solid rgba(255,215,0,0.3); border-radius:8px;
-                            padding:8px 12px; display:flex; align-items:center; gap:8px;">
-                    <span style="font-size:18px;">👑</span>
-                    <div>
-                        <div style="font-size:10px; color:#FFD700; font-weight:bold;
-                                    text-transform:uppercase; letter-spacing:0.5px;">Reigning Champ</div>
-                        <div style="font-size:13px; font-weight:bold; color:var(--text-primary);">${cName}</div>
-                    </div>
-                    <div style="margin-left:auto; font-size:12px; color:#FFD700; font-weight:bold;">
-                        ${(reigningChamp.volume / 1000).toFixed(1)} L
-                    </div>
-                </div>
-            `;
-        } else {
-            reigningContainer.innerHTML = '';
-        }
-    }
-
-    const scores = {};
-    clanData.members.forEach(uid => scores[uid] = 0);
-
-    const nowReal       = new Date();
-    const todayAdjusted = getAdjustedDate(nowReal);
-    const currentYear   = todayAdjusted.getFullYear();
-    const currentMonth  = todayAdjusted.getMonth();
-
-    if (clanRankMode === 'year')       lbTitle.innerText = `Leaderboard (${currentYear})`;
-    else if (clanRankMode === 'month') lbTitle.innerText = `Leaderboard (${todayAdjusted.toLocaleString('default', { month: 'long' })})`;
-    else                               lbTitle.innerText = `Leaderboard (Last 24h)`;
-
-    let bookieMultiplier = 1;
-    if (bookieModeActive && clanRankMode === 'month') {
-        const daysPassed  = Math.max(1, todayAdjusted.getDate());
-        const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
-        bookieMultiplier  = daysInMonth / daysPassed;
-    }
-
-    drinks.forEach(d => {
-        if (scores[d.uid] !== undefined) {
-            const dDateReal     = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
-            const dDateAdjusted = getAdjustedDate(dDateReal);
-
-            let include = false;
-            if      (clanRankMode === 'year')  { if (dDateAdjusted.getFullYear() === currentYear) include = true; }
-            else if (clanRankMode === 'month') { if (dDateAdjusted.getFullYear() === currentYear && dDateAdjusted.getMonth() === currentMonth) include = true; }
-            else if (clanRankMode === '24h')   { if ((nowReal - dDateReal) / (1000 * 60 * 60) <= 24) include = true; }
-
-            if (include) scores[d.uid] += (Number(d.volume) || 0);
-        }
-    });
-
-    const leaderboard = clanData.members.map(uid => ({
-        uid,
-        name:    clanData.memberNames[uid] || "Unknown",
-        volume:  bookieModeActive ? (scores[uid] * bookieMultiplier) : scores[uid],
-        badges:  getUserBadgeEmojis(clanData, uid)
-    })).sort((a, b) => b.volume - a.volume);
-
-    list.innerHTML = leaderboard.map((player, index) => {
-        const isMe       = (player.uid === auth.currentUser.uid) ? " <span style='opacity:0.5'>(You)</span>" : "";
-        const rankColor  = index === 0 ? '#FFD700' : (index === 1 ? '#C0C0C0' : (index === 2 ? '#CD7F32' : 'var(--accent-primary)'));
-        const medal      = index === 0 ? '👑 ' : '';
-        const volLiters  = (player.volume / 1000).toFixed(1);
-        const volDisplay = bookieModeActive
-            ? `<span style="font-size:10px; color:#E91E63; margin-right:6px;">PROJ:</span>${volLiters} L`
-            : `${volLiters} L`;
-
-        const isReigningChamp = (player.uid === reigningChamp.uid);
-        const nameColor = isReigningChamp ? '#FFD700' : 'var(--text-primary)';
-        const rowBg     = isReigningChamp ? 'background:linear-gradient(90deg,rgba(255,215,0,0.05) 0%,transparent 100%);' : '';
-
-        // Clicking the player name opens the Player Wiki modal
-        return `
-        <li class="ranking-item" style="${rowBg}">
-            <span class="ranking-rank" style="color:${rankColor}; width:30px;">#${index + 1}</span>
-            <span class="ranking-date"
-                  style="color:${nameColor}; font-weight:bold; display:flex; align-items:center;
-                         gap:4px; cursor:pointer; flex:1;"
-                  onclick="window._openPlayerWiki && window._openPlayerWiki('${player.uid}')">
-                ${medal}${player.name}${isMe}
-                <span style="font-size:14px; margin-left:4px; letter-spacing:2px;">${player.badges}</span>
-            </span>
-            <span class="ranking-val" style="font-family:monospace;">${volDisplay}</span>
-        </li>`;
-    }).join('');
-}
-
-// ============================================================
-// 🔍 PLAYER WIKI MODAL
-// Shows ALL unlocked badges for a player (from memberUnlockedBadges
-// if stored, with graceful fallback to memberBadges/pinned).
-// Locked non-hidden badges shown faded with how-to-unlock hint.
-// Tapping any badge opens a detail sheet with full unlock description.
-// ============================================================
 function openPlayerWiki(uid) {
-    if (!cachedClanData || !cachedDrinks) return;
+    if (!cachedClanData) return;
     if (!auth.currentUser) return;
 
     const playerName = cachedClanData.memberNames[uid] || "Unknown";
-    const playerDrinks = cachedDrinks.filter(d => d.uid === uid);
-
-    // Prefer full unlocked list; fall back to pinned-only if not stored
-    const unlockedBadges  = cachedClanData.memberUnlockedBadges?.[uid]
-        || cachedClanData.memberBadges?.[uid]
-        || [];
+    const drinkXP = cachedClanData.stats?.allTimeXP?.[uid] || 0;
+    const unlockedBadges  = cachedClanData.memberUnlockedBadges?.[uid] || cachedClanData.memberBadges?.[uid] || [];
     const unlockDates     = cachedClanData.memberBadgeUnlockDates?.[uid] || {};
 
-    const xp        = calculateXP(playerDrinks);
-    const levelInfo = getLevelInfo(xp);
+    const badgeXP    = calculateBadgeXP(unlockedBadges, BADGES_CONFIG);
+    const totalXP    = drinkXP + badgeXP;
+    const levelInfo  = getLevelInfo(totalXP);
 
-    // Inject wiki-specific styles once
     if (!document.getElementById('wiki-styles')) {
         const s = document.createElement('style');
         s.id = 'wiki-styles';
         s.innerHTML = `
-            .wiki-badge-card {
-                background: var(--bg-app);
-                border: 1px solid var(--border-color);
-                border-radius: 12px;
-                padding: 12px 6px 10px;
-                text-align: center;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 4px;
-                position: relative;
-                cursor: pointer;
-                transition: transform 0.15s, box-shadow 0.15s;
-            }
+            .wiki-badge-card { background: var(--bg-app); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px 6px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; position: relative; cursor: pointer; transition: transform 0.15s, box-shadow 0.15s; }
             .wiki-badge-card:active { transform: scale(0.95); }
-            .wiki-badge-sheet {
-                position: fixed;
-                bottom: -100%;
-                left: 50%;
-                transform: translateX(-50%);
-                width: min(420px, 96vw);
-                background: var(--bg-card);
-                border-radius: 20px 20px 0 0;
-                border: 1px solid var(--border-color);
-                border-bottom: none;
-                padding: 20px 20px 32px;
-                z-index: 99997;
-                transition: bottom 0.35s cubic-bezier(.4,0,.2,1);
-                box-shadow: 0 -8px 32px rgba(0,0,0,0.5);
-            }
+            @keyframes pulseLegendary { 0% { box-shadow: 0 0 10px #E91E63, inset 0 0 5px #E91E63; border-color: #E91E63; } 50% { box-shadow: 0 0 25px #FF4081, inset 0 0 15px #FF4081; border-color: #FF4081; } 100% { box-shadow: 0 0 10px #E91E63, inset 0 0 5px #E91E63; border-color: #E91E63; } }
+            @keyframes pulseMythic { 0% { box-shadow: 0 0 8px #00BCD4, 0 0 16px #7B68EE; border-color: #00BCD4; } 33% { box-shadow: 0 0 12px #7B68EE, 0 0 24px #E91E63; border-color: #7B68EE; } 66% { box-shadow: 0 0 12px #E91E63, 0 0 24px #00BCD4; border-color: #E91E63; } 100% { box-shadow: 0 0 8px #00BCD4, 0 0 16px #7B68EE; border-color: #00BCD4; } }
+            .wiki-badge-sheet { position: fixed; bottom: -100%; left: 50%; transform: translateX(-50%); width: min(420px, 96vw); background: var(--bg-card); border-radius: 20px 20px 0 0; border: 1px solid var(--border-color); border-bottom: none; padding: 20px 20px 32px; z-index: 99997; transition: bottom 0.35s cubic-bezier(.4,0,.2,1); box-shadow: 0 -8px 32px rgba(0,0,0,0.5); }
             .wiki-badge-sheet.open { bottom: 0; }
-            .wiki-sheet-backdrop {
-                position: fixed; inset: 0;
-                background: rgba(0,0,0,0.5);
-                z-index: 99996;
-                display: none;
-            }
+            .wiki-sheet-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 99996; display: none; }
             .wiki-sheet-backdrop.open { display: block; }
         `;
         document.head.appendChild(s);
@@ -523,78 +689,62 @@ function openPlayerWiki(uid) {
         rare:      { border: '#C0C0C0', glow: '0 0 8px rgba(192,192,192,0.3)',     bg: 'linear-gradient(145deg,var(--bg-card),rgba(192,192,192,0.05))', label: 'Rare',   labelColor: '#C0C0C0' },
         epic:      { border: '#FFD700', glow: '0 0 12px rgba(255,215,0,0.5)',      bg: 'linear-gradient(145deg,var(--bg-card),rgba(255,215,0,0.1))',    label: 'Epic',   labelColor: '#FFD700' },
         legendary: { border: '#E91E63', glow: '0 0 14px rgba(233,30,99,0.5)',      bg: 'linear-gradient(145deg,var(--bg-card),rgba(233,30,99,0.15))',   label: 'Legendary', labelColor: '#E91E63' },
+        mythic:    { border: '#00BCD4', glow: '0 0 20px rgba(0,188,212,0.5)',      bg: 'linear-gradient(145deg,var(--bg-card),rgba(0,188,212,0.1),rgba(123,104,238,0.1))', label: 'Mythic', labelColor: '#00BCD4' },
     };
 
-    // Show ONLY unlocked badges — no locked faded cards, no hidden locked cards
     const badgesToShow = BADGES_CONFIG.filter(badge => unlockedBadges.includes(badge.id));
-
-    // Sort: rarest first, then secret last
-    const rarityValues = { common: 1, rare: 2, epic: 3, legendary: 4 };
+    const rarityValues = { common: 1, rare: 2, epic: 3, legendary: 4, mythic: 5 };
     badgesToShow.sort((a, b) => {
-        if (rarityValues[a.rarity] !== rarityValues[b.rarity])
-            return rarityValues[b.rarity] - rarityValues[a.rarity];
+        if (rarityValues[a.rarity] !== rarityValues[b.rarity]) return rarityValues[b.rarity] - rarityValues[a.rarity];
         return (a.hidden ? 1 : 0) - (b.hidden ? 1 : 0);
     });
 
     const unlockedCount = badgesToShow.length;
 
     const badgeGridHTML = badgesToShow.length === 0
-        ? `<div style="grid-column:1/-1; text-align:center; padding:24px 0;
-                       color:var(--text-secondary); font-size:13px;">
-               No badges unlocked yet 🍺
-           </div>`
+        ? `<div style="grid-column:1/-1; text-align:center; padding:24px 0; color:var(--text-secondary); font-size:13px;">No badges unlocked yet 🍺</div>`
         : badgesToShow.map((badge, idx) => {
         const isSecret    = badge.hidden;
         const rs          = rarityStyles[badge.rarity] || rarityStyles.common;
         const unlockDate  = unlockDates[badge.id] || null;
 
-        // Format date chip
         let dateChip = '';
         if (unlockDate) {
-            const d       = new Date(unlockDate);
+            const d = new Date(unlockDate);
             const dateStr = d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-            dateChip = `<div style="font-size:8px; color:var(--text-secondary); margin-top:2px;
-                                    line-height:1.2; text-align:center;">${dateStr}</div>`;
+            dateChip = `<div style="font-size:8px; color:var(--text-secondary); margin-top:2px; line-height:1.2; text-align:center;">${dateStr}</div>`;
         } else {
-            dateChip = `<div style="font-size:8px; color:var(--text-secondary); margin-top:2px;
-                                    opacity:0.45; text-align:center;">Date unknown</div>`;
+            dateChip = `<div style="font-size:8px; color:var(--text-secondary); margin-top:2px; opacity:0.45; text-align:center;">Date unknown</div>`;
         }
 
         let rarityStar = '';
         if (badge.rarity === 'rare')      rarityStar = '<span style="color:#C0C0C0;font-size:9px;position:absolute;top:4px;left:5px;">★</span>';
         if (badge.rarity === 'epic')      rarityStar = '<span style="color:#FFD700;font-size:9px;position:absolute;top:4px;left:5px;">★★</span>';
         if (badge.rarity === 'legendary') rarityStar = '<span style="color:#E91E63;font-size:9px;position:absolute;top:4px;left:5px;">★★★</span>';
+        if (badge.rarity === 'mythic')    rarityStar = '<span style="background:linear-gradient(90deg,#00BCD4,#7B68EE,#E91E63);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:9px;position:absolute;top:4px;left:5px;font-weight:bold;">✦✦✦</span>';
 
-        const secretPill = isSecret
-            ? `<div style="position:absolute;top:4px;right:4px;background:#111;color:#fff;
-                           font-size:7px;padding:1px 4px;border-radius:6px;font-weight:bold;
-                           letter-spacing:0.5px;border:1px solid rgba(255,255,255,0.15);">SECRET</div>`
-            : '';
+        const secretPill = isSecret ? `<div style="position:absolute;top:4px;right:4px;background:#111;color:#fff; font-size:7px;padding:1px 4px;border-radius:6px;font-weight:bold; letter-spacing:0.5px;border:1px solid rgba(255,255,255,0.15);">SECRET</div>` : '';
+        let extraAnimation = '';
+        if (badge.rarity === 'legendary') extraAnimation = 'animation:pulseLegendary 2s infinite;';
+        if (badge.rarity === 'mythic')    extraAnimation = 'animation:pulseMythic 3s infinite; border-width:2px;';
 
-        const cardStyle = `border-color:${rs.border}; box-shadow:${rs.glow}; background:${rs.bg};
-               ${badge.rarity === 'legendary' ? 'animation:pulseLegendary 2s infinite;' : ''}`;
+        const cardStyle = `border-color:${rs.border}; box-shadow:${rs.glow}; background:${rs.bg}; ${extraAnimation}`;
 
         return `
-            <div class="wiki-badge-card" style="${cardStyle}" data-badge-idx="${idx}"
-                 onclick="window._wikiShowSheet(${idx})">
-                ${rarityStar}
-                ${secretPill}
+            <div class="wiki-badge-card" style="${cardStyle}" data-badge-idx="${idx}" onclick="window._wikiShowSheet(${idx})">
+                ${rarityStar}${secretPill}
                 <div style="font-size:26px; line-height:1;">${badge.icon}</div>
-                <div style="font-size:9px; font-weight:bold; line-height:1.2;
-                            color:${badge.rarity === 'legendary' ? '#E91E63' : 'var(--text-primary)'};
-                            padding:0 2px;">${badge.name}</div>
-                <div style="width:6px;height:6px;border-radius:50%;background:${rs.border};
-                            margin-top:1px;flex-shrink:0;"></div>
+                <div style="font-size:9px; font-weight:bold; line-height:1.2; color:${badge.rarity === 'legendary' ? '#E91E63' : (badge.rarity === 'mythic' ? '#00BCD4' : 'var(--text-primary)')}; padding:0 2px;">${badge.name}</div>
+                <div style="width:6px;height:6px;border-radius:50%;background:${rs.border}; margin-top:1px;flex-shrink:0;"></div>
                 ${dateChip}
             </div>
         `;
     }).join('');
 
-    // Build / reuse modal
     let modal = document.getElementById('playerWikiModal');
     if (!modal) {
-        modal           = document.createElement('div');
-        modal.id        = 'playerWikiModal';
+        modal = document.createElement('div');
+        modal.id = 'playerWikiModal';
         modal.className = 'modal-overlay';
         document.querySelector('.app-container').appendChild(modal);
     }
@@ -603,136 +753,72 @@ function openPlayerWiki(uid) {
         <div class="modal-content" style="max-width:420px; padding-bottom:16px;">
             <div class="modal-header">
                 <div style="display:flex; align-items:center; gap:10px;">
-                    <span class="material-symbols-rounded"
-                          style="color:var(--accent-primary); font-size:26px;">person_search</span>
+                    <span class="material-symbols-rounded" style="color:var(--accent-primary); font-size:26px;">person_search</span>
                     <span class="modal-title" style="margin:0;">${playerName}</span>
                 </div>
-                <button class="modal-close"
-                        onclick="document.getElementById('playerWikiModal').style.display='none';
-                                 document.getElementById('wikiBadgeBackdrop').classList.remove('open');
-                                 document.getElementById('wikiBadgeSheet').classList.remove('open');">
+                <button class="modal-close" onclick="document.getElementById('playerWikiModal').style.display='none'; document.getElementById('wikiBadgeBackdrop').classList.remove('open'); document.getElementById('wikiBadgeSheet').classList.remove('open');">
                     <span class="material-symbols-rounded">close</span>
                 </button>
             </div>
 
-            <!-- Level row -->
-            <div style="display:flex; align-items:center; gap:12px; padding:14px 0 14px;
-                        border-bottom:1px solid var(--border-color);">
-                <div style="flex-shrink:0; width:52px; height:52px; border-radius:14px;
-                            background:linear-gradient(135deg,${levelInfo.color},${levelInfo.color}88);
-                            display:flex; align-items:center; justify-content:center;
-                            font-size:24px; font-weight:900; color:#000;
-                            box-shadow:0 4px 12px ${levelInfo.color}44;">
+            <div style="display:flex; align-items:center; gap:12px; padding:14px 0 14px; border-bottom:1px solid var(--border-color);">
+                <div style="flex-shrink:0; width:52px; height:52px; border-radius:14px; background:linear-gradient(135deg,${levelInfo.color},${levelInfo.color}88); display:flex; align-items:center; justify-content:center; font-size:24px; font-weight:900; color:#000; box-shadow:0 4px 12px ${levelInfo.color}44;">
                     ${levelInfo.level}
                 </div>
                 <div style="flex:1;">
-                    <div style="font-size:15px; font-weight:bold; color:${levelInfo.color};">
-                        ${levelInfo.title}
-                    </div>
-                    <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">
-                        ${levelInfo.totalXP.toLocaleString()} XP
-                    </div>
-                    ${!levelInfo.isMaxLevel ? `
-                    <div style="margin-top:6px; height:4px; width:140px;
-                                background:rgba(255,255,255,0.08); border-radius:2px; overflow:hidden;">
-                        <div style="height:100%; width:${levelInfo.progress}%;
-                                    background:linear-gradient(90deg,${levelInfo.color},${levelInfo.color}88);
-                                    border-radius:2px;"></div>
-                    </div>` : ''}
+                    <div style="font-size:15px; font-weight:bold; color:${levelInfo.color};">${levelInfo.title}</div>
+                    <div style="font-size:11px; color:var(--text-secondary); margin-top:2px;">${levelInfo.totalXP.toLocaleString()} XP</div>
+                    ${!levelInfo.isMaxLevel ? `<div style="margin-top:6px; height:4px; width:140px; background:rgba(255,255,255,0.08); border-radius:2px; overflow:hidden;"><div style="height:100%; width:${levelInfo.progress}%; background:linear-gradient(90deg,${levelInfo.color},${levelInfo.color}88); border-radius:2px;"></div></div>` : ''}
                 </div>
-                <!-- Badge count -->
                 <div style="text-align:center; flex-shrink:0;">
-                    <div style="font-size:20px; font-weight:900; color:var(--accent-primary);">
-                        ${unlockedCount}
-                    </div>
-                    <div style="font-size:9px; color:var(--text-secondary); text-transform:uppercase;
-                                letter-spacing:0.5px;">Badges</div>
+                    <div style="font-size:20px; font-weight:900; color:var(--accent-primary);">${unlockedCount}</div>
+                    <div style="font-size:9px; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px;">Badges</div>
                 </div>
             </div>
 
-            <!-- Section header -->
-            <div style="display:flex; justify-content:space-between; align-items:center;
-                        padding:12px 0 10px;">
-                <span style="font-size:10px; text-transform:uppercase; letter-spacing:1px;
-                             color:var(--text-secondary);">Unlocked Badges</span>
-                <span style="font-size:10px; color:var(--text-secondary);">
-                    Tap any badge for details
-                </span>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 0 10px;">
+                <span style="font-size:10px; text-transform:uppercase; letter-spacing:1px; color:var(--text-secondary);">Unlocked Badges</span>
+                <span style="font-size:10px; color:var(--text-secondary);">Tap any badge for details</span>
             </div>
 
-            <!-- Badge grid -->
             <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:7px;">
                 ${badgeGridHTML}
             </div>
         </div>
 
-        <!-- Bottom sheet for badge detail -->
-        <div id="wikiBadgeBackdrop" class="wiki-sheet-backdrop"
-             onclick="document.getElementById('wikiBadgeBackdrop').classList.remove('open');
-                      document.getElementById('wikiBadgeSheet').classList.remove('open');"></div>
+        <div id="wikiBadgeBackdrop" class="wiki-sheet-backdrop" onclick="document.getElementById('wikiBadgeBackdrop').classList.remove('open'); document.getElementById('wikiBadgeSheet').classList.remove('open');"></div>
         <div id="wikiBadgeSheet" class="wiki-badge-sheet">
-            <div style="width:36px; height:4px; background:var(--border-color); border-radius:2px;
-                        margin:0 auto 16px; cursor:pointer;"
-                 onclick="document.getElementById('wikiBadgeBackdrop').classList.remove('open');
-                          document.getElementById('wikiBadgeSheet').classList.remove('open');"></div>
+            <div style="width:36px; height:4px; background:var(--border-color); border-radius:2px; margin:0 auto 16px; cursor:pointer;" onclick="document.getElementById('wikiBadgeBackdrop').classList.remove('open'); document.getElementById('wikiBadgeSheet').classList.remove('open');"></div>
             <div id="wikiBadgeSheetContent"></div>
         </div>
     `;
 
-    // Build badge detail sheet on click
     window._wikiShowSheet = (idx) => {
         const badge      = badgesToShow[idx];
         const isSecret   = badge.hidden;
         const rs         = rarityStyles[badge.rarity] || rarityStyles.common;
         const unlockDate = unlockDates[badge.id] || null;
 
-        let dateLabel = '';
-        if (unlockDate) {
-            const d = new Date(unlockDate);
-            dateLabel = d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
-        } else {
-            dateLabel = 'Before dates were tracked';
-        }
+        let dateLabel = unlockDate ? new Date(unlockDate).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : 'Before dates were tracked';
 
         document.getElementById('wikiBadgeSheetContent').innerHTML = `
             <div style="display:flex; align-items:center; gap:14px; margin-bottom:14px;">
                 <div style="font-size:44px; line-height:1;">${badge.icon}</div>
                 <div>
-                    <div style="font-size:16px; font-weight:bold; color:var(--text-primary);">
-                        ${badge.name}
-                        ${isSecret ? `<span style="font-size:9px; background:#333; color:#fff;
-                            padding:2px 5px; border-radius:6px; margin-left:6px;
-                            letter-spacing:1px;">SECRET</span>` : ''}
-                    </div>
-                    <div style="font-size:11px; font-weight:bold; color:${rs.labelColor};
-                                text-transform:uppercase; letter-spacing:0.5px; margin-top:2px;">
-                        ${rs.label}
-                    </div>
+                    <div style="font-size:16px; font-weight:bold; color:var(--text-primary);">${badge.name} ${isSecret ? `<span style="font-size:9px; background:#333; color:#fff; padding:2px 5px; border-radius:6px; margin-left:6px; letter-spacing:1px;">SECRET</span>` : ''}</div>
+                    <div style="font-size:11px; font-weight:bold; color:${rs.labelColor}; text-transform:uppercase; letter-spacing:0.5px; margin-top:2px;">${rs.label}</div>
                 </div>
                 <div style="margin-left:auto; font-size:22px;">✅</div>
             </div>
-            <div style="background:var(--bg-app); border-radius:10px; padding:12px;
-                        border:1px solid var(--border-color); margin-bottom:12px;">
-                <div style="font-size:10px; text-transform:uppercase; letter-spacing:1px;
-                            color:var(--text-secondary); margin-bottom:6px;">
-                    Achievement
-                </div>
-                <div style="font-size:13px; color:var(--text-primary); line-height:1.5;">
-                    ${badge.desc}
-                </div>
+            <div style="background:var(--bg-app); border-radius:10px; padding:12px; border:1px solid var(--border-color); margin-bottom:12px;">
+                <div style="font-size:10px; text-transform:uppercase; letter-spacing:1px; color:var(--text-secondary); margin-bottom:6px;">Achievement</div>
+                <div style="font-size:13px; color:var(--text-primary); line-height:1.5;">${badge.desc}</div>
             </div>
-            <div style="display:flex; align-items:center; gap:8px; padding:10px 14px;
-                        background:${rs.border}18; border-radius:10px;
-                        border:1px solid ${rs.border}44; margin-bottom:12px;">
-                <span class="material-symbols-rounded" style="font-size:16px; color:${rs.labelColor};">
-                    calendar_today
-                </span>
+            <div style="display:flex; align-items:center; gap:8px; padding:10px 14px; background:${rs.border}18; border-radius:10px; border:1px solid ${rs.border}44; margin-bottom:12px;">
+                <span class="material-symbols-rounded" style="font-size:16px; color:${rs.labelColor};">calendar_today</span>
                 <div>
-                    <div style="font-size:9px; text-transform:uppercase; letter-spacing:1px;
-                                color:var(--text-secondary);">Unlocked on</div>
-                    <div style="font-size:13px; font-weight:bold; color:var(--text-primary);">
-                        ${dateLabel}
-                    </div>
+                    <div style="font-size:9px; text-transform:uppercase; letter-spacing:1px; color:var(--text-secondary);">Unlocked on</div>
+                    <div style="font-size:13px; font-weight:bold; color:var(--text-primary);">${dateLabel}</div>
                 </div>
             </div>
             <div style="text-align:center; font-size:12px; color:var(--text-secondary);">
@@ -753,16 +839,13 @@ function openPlayerWiki(uid) {
         }
     };
 }
-
-// Expose globally so the inline onclick in the leaderboard HTML can reach it
 window._openPlayerWiki = openPlayerWiki;
 
-// --- 📡 GOD MODE: PARTY RADAR ---
 function openPartyRadar() {
     let modal = document.getElementById('radarModal');
     if (!modal) {
-        modal           = document.createElement('div');
-        modal.id        = 'radarModal';
+        modal = document.createElement('div');
+        modal.id = 'radarModal';
         modal.className = 'modal-overlay';
         document.querySelector('.app-container').appendChild(modal);
     }
@@ -792,8 +875,7 @@ function openPartyRadar() {
             const minsAgo  = Math.floor((Date.now() - u.lastDrink) / 60000);
             const timeText = minsAgo === 0 ? "Just now" : `${minsAgo}m ago`;
             return `
-            <div style="display:flex; justify-content:space-between; align-items:center;
-                        padding:12px 0; border-bottom:1px solid var(--border-color);">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:12px 0; border-bottom:1px solid var(--border-color);">
                 <div>
                     <div style="font-weight:bold; font-size:14px; color:${color};">${name}</div>
                     <div style="font-size:10px; color:var(--text-secondary);">Last seen: ${timeText}</div>
@@ -816,9 +898,7 @@ function openPartyRadar() {
                     <span class="material-symbols-rounded">close</span>
                 </button>
             </div>
-            <p style="font-size:10px; color:var(--text-secondary); text-align:center; margin:0 0 10px 0;">
-                Scanning activity in the last 4 hours...
-            </p>
+            <p style="font-size:10px; color:var(--text-secondary); text-align:center; margin:0 0 10px 0;">Scanning activity in the last 4 hours...</p>
             <div>${radarHTML}</div>
         </div>
     `;
@@ -826,7 +906,6 @@ function openPartyRadar() {
     modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
 }
 
-// --- HALL OF FAME ---
 function openClanHallOfFame() {
     const modal         = document.getElementById('hofModal');
     const listContainer = document.getElementById('hofList');
@@ -841,12 +920,11 @@ function openClanHallOfFame() {
         filterContainer.style = 'margin-bottom:15px; text-align:center;';
 
         const availableYears = new Set();
-        cachedDrinks.forEach(d => {
-            if (d.timestamp) {
-                const date = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
-                availableYears.add(date.getFullYear());
-            }
-        });
+        if (cachedClanData.stats) {
+            Object.keys(cachedClanData.stats).forEach(y => {
+                if (y !== 'allTime' && y !== 'allTimeXP' && !isNaN(y)) availableYears.add(parseInt(y));
+            });
+        }
 
         const sortedYears = Array.from(availableYears).sort((a, b) => b - a);
 
@@ -857,59 +935,47 @@ function openClanHallOfFame() {
         });
 
         filterContainer.innerHTML = `
-            <select id="hofYearSelect" style="padding:8px 16px; border-radius:8px;
-                                             background:var(--bg-card); color:var(--text-primary);
-                                             border:1px solid var(--border-color); outline:none;
-                                             cursor:pointer; font-weight:bold;">
+            <select id="hofYearSelect" style="padding:8px 16px; border-radius:8px; background:var(--bg-card); color:var(--text-primary); border:1px solid var(--border-color); outline:none; cursor:pointer; font-weight:bold;">
                 ${optionsHTML}
             </select>
         `;
 
         listContainer.parentNode.insertBefore(filterContainer, listContainer);
-
-        document.getElementById('hofYearSelect').addEventListener('change', (e) => {
-            renderHofData(e.target.value);
-        });
+        document.getElementById('hofYearSelect').addEventListener('change', (e) => renderHofData(e.target.value));
     }
 
     function renderHofData(selectedYear) {
-        const nowReal         = new Date();
-        const todayAdjusted   = getAdjustedDate(nowReal);
-        const currentMonthKey = `${todayAdjusted.getFullYear()}-${todayAdjusted.getMonth()}`;
-        const monthlyTotals   = {};
-
-        cachedDrinks.forEach(d => {
-            if (!d.uid || !d.volume) return;
-            const dateReal     = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
-            const dateAdjusted = getAdjustedDate(dateReal);
-            const dYear        = dateAdjusted.getFullYear();
-            const monthKey     = `${dYear}-${dateAdjusted.getMonth()}`;
-
-            if (selectedYear !== 'all' && dYear.toString() !== selectedYear) return;
-            if (monthKey === currentMonthKey) return;
-
-            if (!monthlyTotals[monthKey])           monthlyTotals[monthKey] = {};
-            if (!monthlyTotals[monthKey][d.uid])    monthlyTotals[monthKey][d.uid] = 0;
-            monthlyTotals[monthKey][d.uid] += d.volume;
-        });
-
         const hofList    = [];
         const monthNames = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+        const now = getAdjustedDate(new Date());
+        const currentMonthKey = `${now.getFullYear()}-${now.getMonth()}`;
 
-        for (const [key, users] of Object.entries(monthlyTotals)) {
-            let topUid = null, maxVol = 0;
-            for (const [uid, vol] of Object.entries(users)) {
-                if (vol > maxVol) { maxVol = vol; topUid = uid; }
-            }
-            if (topUid) {
-                const [year, monthIndex] = key.split('-');
-                hofList.push({
-                    monthStr: `${monthNames[monthIndex]} ${year}`,
-                    name:     cachedClanData.memberNames[topUid] || "Unknown",
-                    badges:   getUserBadgeEmojis(cachedClanData, topUid),
-                    volume:   maxVol,
-                    sortKey:  parseInt(year) * 100 + parseInt(monthIndex)
-                });
+        if (cachedClanData && cachedClanData.stats) {
+            for (const [yearStr, yearData] of Object.entries(cachedClanData.stats)) {
+                if (yearStr === 'allTime' || yearStr === 'allTimeXP') continue;
+                if (selectedYear !== 'all' && yearStr !== selectedYear) continue;
+
+                for (const [monthStr, monthData] of Object.entries(yearData)) {
+                    if (monthStr === 'total') continue;
+                    
+                    const monthKey = `${yearStr}-${monthStr}`;
+                    if (monthKey === currentMonthKey) continue; 
+
+                    let topUid = null, maxVol = 0;
+                    for (const [uid, vol] of Object.entries(monthData)) {
+                        if (uid === 'total') continue;
+                        if (vol > maxVol) { maxVol = vol; topUid = uid; }
+                    }
+                    if (topUid) {
+                        hofList.push({
+                            monthStr: `${monthNames[monthStr]} ${yearStr}`,
+                            name:     cachedClanData.memberNames[topUid] || "Unknown",
+                            badges:   getUserBadgeEmojis(cachedClanData, topUid),
+                            volume:   maxVol,
+                            sortKey:  parseInt(yearStr) * 100 + parseInt(monthStr)
+                        });
+                    }
+                }
             }
         }
 
@@ -920,9 +986,7 @@ function openClanHallOfFame() {
             listContainer.innerHTML = `<div style="text-align:center; color:var(--text-secondary); font-size:12px; padding:20px;">No past champions found for this period.</div>`;
         } else {
             hofList.forEach((champ, index) => {
-                const rankIcon = index === 0
-                    ? `<span style="font-size:18px;">👑</span>`
-                    : `<span class="ranking-rank" style="color:var(--text-secondary)">#${index + 1}</span>`;
+                const rankIcon = index === 0 ? `<span style="font-size:18px;">👑</span>` : `<span class="ranking-rank" style="color:var(--text-secondary)">#${index + 1}</span>`;
                 listContainer.innerHTML += `
                     <li class="ranking-item">
                         <div style="display:flex; align-items:center; gap:10px;">
@@ -941,11 +1005,9 @@ function openClanHallOfFame() {
 
     const yearSelect = document.getElementById('hofYearSelect');
     renderHofData(yearSelect ? yearSelect.value : currentYearStr);
-
     modal.style.display = 'flex';
 }
 
-// --- ACTIVITY FEED ---
 function renderFeed(clanData, drinks) {
     const feedList = document.getElementById('activityFeed');
     if (!feedList) return;
@@ -977,8 +1039,7 @@ function renderFeed(clanData, drinks) {
         <li class="ranking-item" style="padding:12px 0;">
             <div style="display:flex; flex-direction:column; gap:2px; flex:1;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <span style="font-weight:bold; color:var(--text-primary); font-size:14px;
-                                 display:flex; align-items:center; gap:4px;">
+                    <span style="font-weight:bold; color:var(--text-primary); font-size:14px; display:flex; align-items:center; gap:4px;">
                         ${userName} <span style="font-size:12px; letter-spacing:1px;">${userBadges}</span>
                     </span>
                     <span style="font-size:10px; color:var(--text-secondary);">${timeString}</span>
@@ -1008,3 +1069,37 @@ function timeAgo(date) {
     if (interval > 1) return Math.floor(interval) + "m ago";
     return "Just now";
 }
+
+// --- SUMMON BOSS BINDING ---
+window._summonBoss = async () => {
+    const clanCode = getLocalClan();
+    const bossId = document.getElementById('bossSelect').value;
+    const diff = parseFloat(document.getElementById('bossDiff').value);
+
+    const config = BOSSES_CONFIG[bossId];
+    if(!config || !clanCode) return;
+
+    config.id = bossId; 
+    
+    try {
+        await spawnBoss(clanCode, config, diff);
+        console.log(`${config.name} has entered the arena!`);
+    } catch (e) {
+        console.error("Failed to summon boss:", e);
+        alert("Raid summoning failed! Check your connection.");
+    }
+};
+
+window._cancelBoss = async () => {
+    const clanCode = getLocalClan();
+    if(!clanCode) return;
+    if(confirm("Are you sure you want to cancel the active raid?")) {
+        try {
+            await cancelBossRaid(clanCode);
+            console.log("Raid cancelled.");
+        } catch (e) {
+            console.error("Failed to cancel boss:", e);
+            alert("Cancellation failed! Check your connection.");
+        }
+    }
+};
