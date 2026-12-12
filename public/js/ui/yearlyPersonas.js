@@ -1,10 +1,49 @@
 // public/js/ui/yearlyPersonas.js
 
-function clamp100(val) {
-    return Math.max(0, Math.min(100, val));
+function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
 }
 
+function clamp100(val) {
+    return clamp(val, 0, 100);
+}
+
+/**
+ * Evaluates a user's yearly drinking identity across 11 balanced archetypes.
+ *
+ * Key design principles:
+ * 1. Every sub-metric is individually clamped so a single outlier cannot overflow a score to 100.
+ * 2. Weights stay in a tight range (0.98 - 1.08) so every archetype is genuinely winnable.
+ * 3. Single-night peaks (peakBac, maxBurstCount, longestHours) are paired with year-long
+ *    habitual consistency (heavySessionPct, longSessionPct) so one party night never turns
+ *    every drinker into The Berserker.
+ */
 export function evaluateYearlyIdentity(m) {
+    const totalDrinks = m.totalDrinks || 0;
+    const totalLiters = m.totalLiters || 0;
+    const avgAbv = m.avgAbv || 0;
+    const highAbvPct = m.highAbvPct || 0;
+    const afterMidnightPct = m.afterMidnightPct || 0;
+    const foodOnPct = m.foodOnPct || 0;
+    const topSharePct = m.topSharePct || 0;
+    const uniqueCount = m.uniqueCount || 0;
+    const peakBac = m.peakBac || 0;
+    const heavySessionPct = m.heavySessionPct || 0;
+    const heavySessionsCount = m.heavySessionsCount || 0;
+    const maxBurstCount = m.maxBurstCount || 0;
+    const longestHours = m.longestHours || 0;
+    const longSessionPct = m.longSessionPct || 0;
+    const maxStreak = m.maxStreak || 0;
+    const maxDryDays = m.maxDryDays || 0;
+    const activeMonths = m.activeMonths || 0;
+    const monthlyConsistency = m.monthlyConsistency || 0;
+    const badgesCount = m.badgesCount || 0;
+    const maxBadgeRarity = m.maxBadgeRarity || 0;
+    const clanRank = m.clanRank || 0;
+    const clanSize = m.clanSize || 0;
+    const clanSharePct = m.clanSharePct || 0;
+    const top1Months = m.top1Months || 0;
+
     const roster = [
         {
             id: 'warlord',
@@ -12,13 +51,19 @@ export function evaluateYearlyIdentity(m) {
             trait: 'Clan Dominator',
             icon: '⚔️',
             color: '#FFD700',
-            weight: 1.6,
+            weight: 1.08,
             desc: 'Dominaste a tabela do clã ao longo do ano.',
-            reason: `${m.top1Months || 0} meses em #1`,
-            baseScore: clamp100(
-                ((m.top1Months || 0) * 28) +
-                (m.clanRank === 1 ? 35 : m.clanRank === 2 ? 15 : 0)
-            )
+            reason: top1Months > 0
+                ? `${top1Months} ${top1Months === 1 ? 'mês' : 'meses'} em #1 no clã`
+                : `#${clanRank} de ${clanSize} no clã`,
+            baseScore: (() => {
+                if (clanRank <= 0 || clanSize < 2) return 0;
+                const sizeFactor = clanSize >= 4 ? 1.0 : clanSize === 3 ? 0.88 : 0.72;
+                const monthsPts = clamp(top1Months / 6, 0, 1) * 55;
+                const rankPts = clanRank === 1 ? 30 : clanRank === 2 ? 12 : 0;
+                const sharePts = clamp((clanSharePct - 20) / 35, 0, 1) * 15;
+                return clamp100((monthsPts + rankPts + sharePts) * sizeFactor);
+            })()
         },
 
         {
@@ -27,13 +72,18 @@ export function evaluateYearlyIdentity(m) {
             trait: 'Trophy Hunter',
             icon: '🏆',
             color: '#EA80FC',
-            weight: 1.35,
+            weight: 0.98,
             desc: 'Caçador implacável de badges e conquistas raras.',
-            reason: `${m.badgesCount || 0} badges desbloqueados`,
-            baseScore: clamp100(
-                (Math.sqrt(m.badgesCount || 0) * 16) +
-                ((m.maxBadgeRarity || 0) * 5)
-            )
+            reason: `${badgesCount} badges desbloqueados`,
+            baseScore: (() => {
+                if (badgesCount < 8) return 0;
+                const countPts = clamp((badgesCount - 8) / 28, 0, 1) * 70;
+                const rarityPts = maxBadgeRarity >= 5 ? 30
+                    : maxBadgeRarity === 4 ? 18
+                    : maxBadgeRarity === 3 ? 8
+                    : 0;
+                return clamp100(countPts + rarityPts);
+            })()
         },
 
         {
@@ -43,11 +93,13 @@ export function evaluateYearlyIdentity(m) {
             icon: '🦉',
             color: '#7B68EE',
             desc: 'A noite só começa verdadeiramente depois da meia-noite.',
-            weight: 1.3,
-            reason: `${Math.round((m.afterMidnightPct || 0) * 100)}% das bebidas após meia-noite`,
-            baseScore: clamp100(
-                ((m.afterMidnightPct || 0) / 0.50) * 100
-            )
+            weight: 1.04,
+            reason: `${Math.round(afterMidnightPct * 100)}% das bebidas após meia-noite`,
+            baseScore: (() => {
+                if (totalDrinks < 10) return 0;
+                const pctPts = clamp((afterMidnightPct - 0.10) / 0.40, 0, 1) * 100;
+                return clamp100(pctPts);
+            })()
         },
 
         {
@@ -57,12 +109,21 @@ export function evaluateYearlyIdentity(m) {
             icon: '🔥',
             color: '#FF1744',
             desc: 'Picos explosivos de ritmo e intensidade máxima.',
-            weight: 1.4,
-            reason: `${(m.peakBac || 0).toFixed(2)} g/L de TAS máxima`,
-            baseScore: clamp100(
-                (((m.peakBac || 0) / 2.2) * 55) +
-                (((m.maxBurstCount || 0) / 6) * 45)
-            )
+            reason: heavySessionsCount >= 3
+                ? `${heavySessionsCount} noites intensas · ${peakBac.toFixed(2)} g/L pico`
+                : `${peakBac.toFixed(2)} g/L de TAS máxima`,
+            weight: 1.00,
+            baseScore: (() => {
+                if (totalDrinks < 10) return 0;
+                // Habitual intensity (45 pts): % of sessions reaching >= 1.2 g/L
+                // One crazy party night out of 30 sessions scores only ~4 pts instead of 100!
+                const habitPts = clamp(heavySessionPct / 0.35, 0, 1) * 45;
+                // Peak BAC (30 pts): scales from 1.0 g/L to 3.2 g/L
+                const peakPts = clamp((peakBac - 1.0) / 2.2, 0, 1) * 30;
+                // Max 1h burst (25 pts): scales from 3 to 10 drinks/h
+                const burstPts = clamp((maxBurstCount - 3) / 7, 0, 1) * 25;
+                return clamp100(habitPts + peakPts + burstPts);
+            })()
         },
 
         {
@@ -72,12 +133,15 @@ export function evaluateYearlyIdentity(m) {
             icon: '⏳',
             color: '#00E5FF',
             desc: 'Resistência pura: sessões longas e streaks imparáveis.',
-            weight: 1.3,
-            reason: `${(m.longestHours || 0).toFixed(1)}h na sessão mais longa`,
-            baseScore: clamp100(
-                (((m.longestHours || 0) / 12) * 55) +
-                (((m.maxStreak || 0) / 10) * 45)
-            )
+            weight: 1.02,
+            reason: `${longestHours.toFixed(1)}h na sessão mais longa · ${maxStreak}d streak`,
+            baseScore: (() => {
+                if (totalDrinks < 10) return 0;
+                const longHabitPts = clamp(longSessionPct / 0.35, 0, 1) * 40;
+                const longestPts = clamp((longestHours - 3) / 11, 0, 1) * 35;
+                const streakPts = clamp((maxStreak - 2) / 10, 0, 1) * 25;
+                return clamp100(longHabitPts + longestPts + streakPts);
+            })()
         },
 
         {
@@ -87,11 +151,15 @@ export function evaluateYearlyIdentity(m) {
             icon: '🧪',
             color: '#B388FF',
             desc: 'Curiosidade sem limites e variedade constante no copo.',
-            weight: 1.3,
-            reason: `${m.uniqueCount || 0} bebidas diferentes`,
-            baseScore: clamp100(
-                ((m.uniqueCount || 0) / 18) * 100
-            )
+            weight: 1.04,
+            reason: `${uniqueCount} bebidas diferentes`,
+            baseScore: (() => {
+                if (totalDrinks < 12) return 0;
+                const uniquePts = clamp((uniqueCount - 4) / 20, 0, 1) * 65;
+                // Penalize false explorers whose #1 drink is still 80% of all drinks
+                const diversityPts = clamp(((1 - topSharePct) - 0.35) / 0.45, 0, 1) * 35;
+                return clamp100(uniquePts + diversityPts);
+            })()
         },
 
         {
@@ -101,14 +169,14 @@ export function evaluateYearlyIdentity(m) {
             icon: '⚓',
             color: '#4FC3F7',
             desc: 'Fidelidade inabalável à tua bebida de eleição.',
-            weight: 1.2,
-            reason: `${Math.round((m.topSharePct || 0) * 100)}% de fidelidade à bebida favorita`,
-            baseScore:
-                (m.totalDrinks || 0) >= 10
-                    ? clamp100(
-                        ((((m.topSharePct || 0) - 0.25) / 0.50) * 100)
-                    )
-                    : 0
+            weight: 1.04,
+            reason: `${Math.round(topSharePct * 100)}% de fidelidade à bebida favorita`,
+            baseScore: (() => {
+                if (totalDrinks < 15) return 0;
+                const loyaltyPts = clamp((topSharePct - 0.35) / 0.45, 0, 1) * 85;
+                const focusBonus = uniqueCount <= 4 ? 15 : uniqueCount <= 7 ? 7 : 0;
+                return clamp100(loyaltyPts + focusBonus);
+            })()
         },
 
         {
@@ -118,12 +186,14 @@ export function evaluateYearlyIdentity(m) {
             icon: '🎯',
             color: '#FF5252',
             desc: 'Menos água, mais octanas: preferência clara por destilados.',
-            weight: 1.4,
-            reason: `${Math.round((m.highAbvPct || 0) * 100)}% bebidas fortes`,
-            baseScore: clamp100(
-                (((m.highAbvPct || 0) / 0.45) * 60) +
-                ((((m.avgAbv || 0) - 5) / 15) * 40)
-            )
+            weight: 1.06,
+            reason: `${Math.round(highAbvPct * 100)}% bebidas fortes · ${avgAbv.toFixed(1)}% ABV médio`,
+            baseScore: (() => {
+                if (totalDrinks < 10) return 0;
+                const highAbvPts = clamp(highAbvPct / 0.40, 0, 1) * 65;
+                const avgAbvPts = clamp((avgAbv - 7) / 15, 0, 1) * 35;
+                return clamp100(highAbvPts + avgAbvPts);
+            })()
         },
 
         {
@@ -133,11 +203,12 @@ export function evaluateYearlyIdentity(m) {
             icon: '🍽️',
             color: '#FF8A80',
             desc: 'Nunca entras em campo sem reforço no estômago.',
-            weight: 1.2,
-            reason: `${Math.round((m.foodOnPct || 0) * 100)}% dos registos com comida`,
-            baseScore: clamp100(
-                ((m.foodOnPct || 0) / 0.75) * 100
-            )
+            weight: 1.02,
+            reason: `${Math.round(foodOnPct * 100)}% dos registos com comida`,
+            baseScore: (() => {
+                if (totalDrinks < 12) return 0;
+                return clamp100(clamp((foodOnPct - 0.15) / 0.65, 0, 1) * 100);
+            })()
         },
 
         {
@@ -146,25 +217,15 @@ export function evaluateYearlyIdentity(m) {
             trait: 'Steady Force',
             icon: '🌊',
             color: '#26C6DA',
-            weight: 1.2,
+            weight: 1.02,
             desc: 'Não houve época baixa. Estiveste presente o ano inteiro.',
-            reason: `Ativo em ${m.activeMonths || 0} de 12 meses`,
+            reason: `Ativo em ${activeMonths} de 12 meses`,
             baseScore: (() => {
-
-                const activeMonthsScore =
-                    ((m.activeMonths || 0) / 12) * 55;
-
-                const consistencyScore =
-                    (m.monthlyConsistency || 0) * 35;
-
-                const dryPenalty =
-                    Math.min((m.maxDryDays || 0), 60) * 0.5;
-
-                return clamp100(
-                    activeMonthsScore +
-                    consistencyScore -
-                    dryPenalty
-                );
+                if (activeMonths < 8) return 0;
+                const activeMonthsScore = clamp((activeMonths - 6) / 6, 0, 1) * 50;
+                const consistencyScore = clamp((monthlyConsistency - 0.45) / 0.45, 0, 1) * 50;
+                const dryPenalty = clamp((maxDryDays - 14) / 45, 0, 1) * 25;
+                return clamp100(activeMonthsScore + consistencyScore - dryPenalty);
             })()
         },
 
@@ -175,11 +236,13 @@ export function evaluateYearlyIdentity(m) {
             icon: '🍻',
             color: '#FF9800',
             desc: 'Volume bruto de respeito do primeiro ao último mês.',
-            weight: 1.0,
-            reason: `${(m.totalLiters || 0).toFixed(1)} L consumidos`,
-            baseScore: clamp100(
-                ((m.totalLiters || 0) / 120) * 100
-            )
+            weight: 1.00,
+            reason: `${totalLiters.toFixed(1)} L consumidos`,
+            baseScore: (() => {
+                const volPts = clamp((totalLiters - 15) / 115, 0, 1) * 80;
+                const cntPts = clamp((totalDrinks - 40) / 360, 0, 1) * 20;
+                return clamp100(volPts + cntPts);
+            })()
         }
     ];
 
@@ -192,7 +255,6 @@ export function evaluateYearlyIdentity(m) {
         .sort((a, b) => b.finalScore - a.finalScore);
 
     if ((scored[0]?.baseScore || 0) < 35) {
-
         const fallbackStrength = Math.max(
             50,
             Math.round(100 - (scored[0]?.baseScore || 0))
@@ -210,7 +272,6 @@ export function evaluateYearlyIdentity(m) {
                 strength: fallbackStrength,
                 baseScore: fallbackStrength
             },
-
             secondaries: scored
                 .filter(a => a.baseScore >= 25)
                 .slice(0, 2)

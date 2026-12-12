@@ -7,6 +7,12 @@ import { getLocalClan } from "../db.js";
 
 import { getAdjustedDate } from "./shared.js";
 import { BADGES_CONFIG } from "./badges.js";
+import {
+    getNormalizedABV,
+    toDateObj,
+    escapeHtml,
+    simulateSessionBAC
+} from "../utils/alcohol.js";
 
 export const MONTH_NAMES_PT = [
     'Janeiro',
@@ -30,19 +36,6 @@ const RARITY_RANK = {
     legendary: 4,
     mythic: 5
 };
-
-function getNormalizedABV(abvValue) {
-    const abv = Number(abvValue) || 0;
-    return (abv > 0 && abv <= 1.0)
-        ? abv * 100
-        : abv;
-}
-
-function toDateObj(ts) {
-    return ts?.toDate
-        ? ts.toDate()
-        : new Date(ts || 0);
-}
 
 function formatHour(hour) {
     return `${String(hour).padStart(2, '0')}h00`;
@@ -102,84 +95,39 @@ function getDrinksByYear(drinks, year) {
         .sort((a, b) => a._time - b._time);
 }
 
-function calcPeakBAC(yearDrinks, profile) {
-    if (!yearDrinks.length) return 0;
-
-    const weight = profile.weight || 75;
-    const sex = profile.sex || 'male';
-    const age = profile.age || 30;
-    const height = profile.height || 180;
-
-    const metabolism =
-        (profile.metabolism || 0.015) * 10;
-
-    let tbw =
-        sex === 'male'
-            ? 2.447 -
-              (0.09156 * age) +
-              (0.1074 * height) +
-              (0.3362 * weight)
-            : -2.097 +
-              (0.1069 * height) +
-              (0.2466 * weight);
-
-    if (tbw <= 0) {
-        tbw = 40;
+function calcSessionIntensityStats(yearDrinks, profile) {
+    if (!yearDrinks.length) {
+        return {
+            peakBac: 0,
+            totalSessions: 0,
+            heavySessionsCount: 0,
+            heavySessionPct: 0
+        };
     }
 
-    const bacMultiplier =
-        0.8 / (tbw * 1.055);
-
     const sessions = {};
-
     yearDrinks.forEach(drink => {
         const key = drink._adj.toDateString();
-
-        if (!sessions[key]) {
-            sessions[key] = [];
-        }
-
+        if (!sessions[key]) sessions[key] = [];
         sessions[key].push(drink);
     });
 
+    const sessionKeys = Object.keys(sessions);
     let maxBac = 0;
+    let heavySessionsCount = 0;
 
-    for (const key in sessions) {
-
-        const session = sessions[key]
-            .sort((a, b) => a._time - b._time);
-
-        let currentBac = 0;
-        let lastTimestamp = session[0]._time;
-
-        for (const drink of session) {
-
-            currentBac -=
-                ((drink._time - lastTimestamp) / 3600000)
-                * metabolism;
-
-            if (currentBac < 0) {
-                currentBac = 0;
-            }
-
-            currentBac +=
-                (Number(drink.volume) || 0)
-                *
-                (getNormalizedABV(drink.abv) / 100)
-                *
-                0.789
-                *
-                bacMultiplier;
-
-            if (currentBac > maxBac) {
-                maxBac = currentBac;
-            }
-
-            lastTimestamp = drink._time;
-        }
+    for (const key of sessionKeys) {
+        const { peakBac } = simulateSessionBAC(sessions[key], profile, { respectDrinkFood: true });
+        if (peakBac > maxBac) maxBac = peakBac;
+        if (peakBac >= 1.2) heavySessionsCount += 1;
     }
 
-    return maxBac;
+    return {
+        peakBac: maxBac,
+        totalSessions: sessionKeys.length,
+        heavySessionsCount,
+        heavySessionPct: sessionKeys.length > 0 ? heavySessionsCount / sessionKeys.length : 0
+    };
 }
 
 function calcEnduranceAndSpeed(yearDrinks) {
@@ -189,6 +137,8 @@ function calcEnduranceAndSpeed(yearDrinks) {
             longestHours: 0,
             longestDateStr: '-',
             longestDrinksCount: 0,
+            longSessionsCount: 0,
+            longSessionPct: 0,
             maxBurstCount: 0,
             burstWindowStr: '-',
             burstDateStr: '-',
@@ -215,6 +165,8 @@ function calcEnduranceAndSpeed(yearDrinks) {
         yearDrinks[0]._adj.toDateString();
 
     let longestDrinksCount = 1;
+    let longSessionsCount = 0;
+    const totalSessions = Object.keys(sessions).length;
 
     for (const key in sessions) {
 
@@ -228,6 +180,10 @@ function calcEnduranceAndSpeed(yearDrinks) {
                     list[0]._time
                 ) / 3600000
                 : 0.5;
+
+        if (spanHours >= 4) {
+            longSessionsCount += 1;
+        }
 
         if (
             spanHours > longestHours ||
@@ -293,6 +249,8 @@ function calcEnduranceAndSpeed(yearDrinks) {
             new Date(longestDateKey)
         ),
         longestDrinksCount,
+        longSessionsCount,
+        longSessionPct: totalSessions > 0 ? longSessionsCount / totalSessions : 0,
         maxBurstCount,
         burstWindowStr:
             `${fmtTime(burstStart)} – ${fmtTime(burstEnd)}`,
@@ -339,7 +297,7 @@ function buildTotals(yearDrinks) {
 
     const pureAlcLiters = yearDrinks.reduce((sum, drink) => {
         const volumeMl = Number(drink.volume) || 0;
-        const normalizedAbv = getNormalizedABV(drink.abv);
+        const normalizedAbv = getNormalizedABV(drink.abv, drink);
 
         return sum + (
             volumeMl *
@@ -350,13 +308,13 @@ function buildTotals(yearDrinks) {
     const avgAbv = totalDrinks > 0
         ? yearDrinks.reduce(
             (sum, drink) =>
-                sum + getNormalizedABV(drink.abv),
+                sum + getNormalizedABV(drink.abv, drink),
             0
         ) / totalDrinks
         : 0;
 
     const highAbvCount = yearDrinks.filter(
-        drink => getNormalizedABV(drink.abv) >= 20
+        drink => getNormalizedABV(drink.abv, drink) >= 20
     ).length;
 
     const highAbvPct = totalDrinks > 0
@@ -385,7 +343,7 @@ function buildFirstDrink(yearDrinks) {
         volume:
             Number(firstDrink.volume) || 0,
         abv:
-            getNormalizedABV(firstDrink.abv),
+            getNormalizedABV(firstDrink.abv, firstDrink),
         dateStr:
             formatDateTimePT(firstDrink._date)
     };
@@ -605,6 +563,8 @@ function buildChaosSection(
     const bestDayCount =
         dayCounts[bestDayKey] || 0;
 
+    const intensity = calcSessionIntensityStats(yearDrinks, profile);
+
     return {
         dayVolumes,
         dayCounts,
@@ -623,8 +583,10 @@ function buildChaosSection(
                     totals.totalVolMl
                 ) * 100
                 : 0,
-        peakBac:
-            calcPeakBAC(yearDrinks, profile)
+        peakBac: intensity.peakBac,
+        totalSessions: intensity.totalSessions,
+        heavySessionsCount: intensity.heavySessionsCount,
+        heavySessionPct: intensity.heavySessionPct
     };
 }
 
@@ -783,7 +745,7 @@ function calculateLongestStreakAndDrySpell(
         0
     );
 
-    const yearEnd = new Date(
+    const rawYearEnd = new Date(
         year,
         11,
         31,
@@ -792,6 +754,19 @@ function calculateLongestStreakAndDrySpell(
         0,
         0
     );
+
+    // Clamp to today if analyzing the current year so future days aren't counted as dry spells
+    const todayAdj = getAdjustedDate(new Date());
+    const todayMidday = new Date(
+        todayAdj.getFullYear(),
+        todayAdj.getMonth(),
+        todayAdj.getDate(),
+        12,
+        0,
+        0,
+        0
+    );
+    const yearEnd = todayMidday < rawYearEnd ? todayMidday : rawYearEnd;
 
     const dryBeforeFirst = Math.max(
         0,
@@ -1056,7 +1031,7 @@ function buildTimeMachine(
     const prevAvgAbv = hasPrevYear
         ? prevDrinks.reduce(
             (sum, drink) =>
-                sum + getNormalizedABV(drink.abv),
+                sum + getNormalizedABV(drink.abv, drink),
             0
         ) / prevDrinks.length
         : 0;
@@ -1223,16 +1198,6 @@ function buildTrophies(profile, year) {
     };
 }
 
-function escapeHtml(value) {
-    return String(value ?? '')
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#039;');
-}
-
-
 function getEmptyClanData() {
     return {
         rank: 0,
@@ -1277,8 +1242,11 @@ async function buildClanSection(
         const currentUid =
             currentUser.uid;
 
-        const members =
-            clanData.members || {};
+        const memberNames =
+            clanData.memberNames &&
+            typeof clanData.memberNames === 'object'
+                ? clanData.memberNames
+                : {};
 
         const yearStats =
             clanData.stats?.[year] ||
@@ -1380,7 +1348,7 @@ async function buildClanSection(
 
                 const aboveName =
                     escapeHtml(
-                        members[aboveUid]?.name ||
+                        memberNames[aboveUid] ||
                         'o rival acima'
                     );
 
@@ -1423,7 +1391,7 @@ async function buildClanSection(
 
                 const belowName =
                     escapeHtml(
-                        members[belowUid]?.name ||
+                        memberNames[belowUid] ||
                         'o 2.º lugar'
                     );
 
@@ -1454,9 +1422,9 @@ async function buildClanSection(
          * Count the months in which the current user
          * finished first.
          *
-         * Monthly keys may be "1" or "01".
+         * Firestore stores months 0-indexed ("0" = Jan .. "11" = Dec) via Date.getMonth().
          */
-        for (let month = 1; month <= 12; month++) {
+        for (let month = 0; month < 12; month++) {
             const monthMap =
                 yearStats[String(month)] ||
                 yearStats[
@@ -1598,11 +1566,26 @@ function buildPersonaMetrics({
         peakBac:
             chaos.peakBac,
 
+        totalSessions:
+            chaos.totalSessions,
+
+        heavySessionsCount:
+            chaos.heavySessionsCount,
+
+        heavySessionPct:
+            chaos.heavySessionPct,
+
         maxBurstCount:
             stamina.maxBurstCount,
 
         longestHours:
             stamina.longestHours,
+
+        longSessionsCount:
+            stamina.longSessionsCount,
+
+        longSessionPct:
+            stamina.longSessionPct,
 
         maxStreak:
             habits.maxStreak,
@@ -1624,6 +1607,12 @@ function buildPersonaMetrics({
 
         clanRank:
             clan.rank,
+
+        clanSize:
+            clan.size,
+
+        clanSharePct:
+            clan.sharePct,
 
         top1Months:
             clan.top1Months

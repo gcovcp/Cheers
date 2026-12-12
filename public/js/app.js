@@ -2,26 +2,27 @@
 // RULE: NO ?v= tags on any import — causes Firebase double-init black screen on F5
 
 // 1. IMPORTS
-import { monitorAuthState, login, logout } from './auth.js';
-import { subscribeToDrinks, addDrink, setLocalClan, deleteDrink, saveUserProfile, getUserProfile } from './db.js';
-import { auth } from './auth.js';
+import { monitorAuthState, login, logout, auth, canSeeFeature } from './auth.js';
+import { subscribeToDrinks, addDrink, setLocalClan, saveUserProfile, getUserProfile } from './db.js';
 import { checkAndUpdateLevel } from './ui/levels.js';
 
-import { initUI, switchTab, toggleMenu, updateFilterUI, initChangelog, parseDate } from './ui/shared.js';
-import { renderLogView, showManualEntry, confirmDelete, loadMoreHistory } from './ui/log.js';
+import { initUI, switchTab, toggleMenu, closeMenuIfOpen, updateFilterUI, initChangelog, getAdjustedDate } from './ui/shared.js';
+import { renderLogView, showManualEntry, confirmDelete, loadMoreHistory, setLogContextProvider } from './ui/log.js';
 import { renderStatsView, switchRanking } from './ui/stats.js';
 import { renderClanView } from './ui/clan.js';
 
-import { initBadges, checkBadges, updateHeaderBadges, BADGES_CONFIG } from './ui/badges.js';
+import { initBadges, checkBadges, updateHeaderBadges, awardExternalBadges } from './ui/badges.js';
 import { initWallet, updateWalletData } from './ui/wallet.js';
 import { initPersona, openPersonaCard, openPersonaAlbum, runPersonaTimeMachine } from './ui/persona.js';
-
 import { initWrapped, openWrapped } from './ui/wrapped.js';
+import { escapeHtml, toDateObj } from './utils/alcohol.js';
 
 // 2. STATE MANAGEMENT
-let globalDrinks = [];      
-let currentYearFilter = '2026'; 
-let currentUserProfile = null; 
+let globalDrinks = [];
+let currentYearFilter = getAdjustedDate(new Date()).getFullYear().toString();
+let currentUserProfile = null;
+let unsubscribeDrinks = null;
+let secretBarTabWired = false;
 
 // Default Fallback Buttons
 const DEFAULT_BUTTONS = [
@@ -32,35 +33,53 @@ const DEFAULT_BUTTONS = [
     { name: "Príncipe", vol: 375, abv: 5.4, icon: "sports_bar", isMaterial: true }
 ];
 
-// 3. GLOBAL BINDINGS 
+function getActiveWrappedYear() {
+    if (currentYearFilter && currentYearFilter !== 'ALL' && !isNaN(currentYearFilter)) {
+        return parseInt(currentYearFilter, 10);
+    }
+    return getAdjustedDate(new Date()).getFullYear();
+}
+
+function buildDrinkContext() {
+    return {
+        allDrinks: globalDrinks,
+        userProfile: currentUserProfile,
+        onRaidBadges: (ids) => awardExternalBadges(ids)
+    };
+}
+
+setLogContextProvider(buildDrinkContext);
+
+// 3. GLOBAL BINDINGS
 window.switchTab = switchTab;
 window.toggleMenu = toggleMenu;
 window.switchRanking = switchRanking;
 window.loadMoreHistory = loadMoreHistory;
 window.showManualEntry = showManualEntry;
-window.confirmDelete = confirmDelete; 
+window.confirmDelete = confirmDelete;
 window.openPersonaCard = openPersonaCard;
 window.openPersonaAlbum = openPersonaAlbum;
 window.runPersonaTimeMachine = runPersonaTimeMachine;
-window.openWrapped = openWrapped;
+window.openWrapped = (year) => openWrapped(year ?? getActiveWrappedYear());
 
 window.setFilter = (year, element) => {
-    currentYearFilter = year;
-    updateFilterUI(year, element); 
-    updateViews(); 
+    currentYearFilter = String(year);
+    updateFilterUI(currentYearFilter, element);
+    updateWrappedLabels();
+    updateViews();
 };
 
 window.quickAdd = (name, vol, abv) => {
-    if (!auth.currentUser) { 
-        alert("Please log in first!"); 
-        return; 
+    if (!auth.currentUser) {
+        alert("Please log in first!");
+        return;
     }
-    
+
     if (confirm(`Add ${name} (${vol}ml)?`)) {
         const toggle = document.getElementById('foodToggle');
         const hasFood = toggle ? toggle.checked : false;
-        
-        addDrink(auth.currentUser, name, vol, abv, new Date(), hasFood);
+
+        addDrink(auth.currentUser, name, vol, abv, new Date(), hasFood, buildDrinkContext());
     }
 };
 
@@ -71,12 +90,12 @@ window.selectSex = (sex) => {
 
 window.adjustWeight = (amount) => {
     const input = document.getElementById('inWeight');
-    let currentVal = parseInt(input.value) || 75;
+    let currentVal = parseInt(input.value, 10) || 75;
     let newVal = currentVal + amount;
-    
-    if (newVal < 30) newVal = 30; 
+
+    if (newVal < 30) newVal = 30;
     if (newVal > 300) newVal = 300;
-    
+
     input.value = newVal;
 };
 
@@ -87,50 +106,94 @@ if (inMetabolism) {
     };
 }
 
-window.openProfile = () => { 
-    document.getElementById('profileModal').style.display = 'flex'; 
+window.openProfile = () => {
+    document.getElementById('profileModal').style.display = 'flex';
 };
 
-window.closeProfile = () => { 
-    document.getElementById('profileModal').style.display = 'none'; 
+window.closeProfile = () => {
+    document.getElementById('profileModal').style.display = 'none';
 };
 
-window.toggleFood = () => { 
-    updateViews(); 
+window.toggleFood = () => {
+    updateViews();
 };
 
 const btnSaveProfile = document.getElementById('btnSaveProfile');
 if (btnSaveProfile) {
     btnSaveProfile.onclick = async () => {
         if (!auth.currentUser) return;
-        
+
         const weight = parseFloat(document.getElementById('inWeight').value);
-        const age = parseInt(document.getElementById('inAge').value);
-        const height = parseInt(document.getElementById('inHeight').value);
+        const age = parseInt(document.getElementById('inAge').value, 10);
+        const height = parseInt(document.getElementById('inHeight').value, 10);
         const metabolism = parseFloat(document.getElementById('inMetabolism').value);
-        
+
         const isMale = document.getElementById('btnSexMale').classList.contains('active');
         const isFemale = document.getElementById('btnSexFemale').classList.contains('active');
-        
-        if (!weight || !age || !height || (!isMale && !isFemale)) { 
-            alert("Please fill in Age, Height, Weight, and Biological Sex to use the Watson Formula."); 
-            return; 
+
+        if (!weight || !age || !height || (!isMale && !isFemale)) {
+            alert("Please fill in Age, Height, Weight, and Biological Sex to use the Watson Formula.");
+            return;
         }
 
         const sex = isMale ? 'male' : 'female';
-        
+
         try {
             const profileData = { weight, sex, age, height, metabolism };
             await saveUserProfile(auth.currentUser.uid, profileData);
-            
+
             currentUserProfile = { ...currentUserProfile, ...profileData };
-            
+
             updateViews();
-            window.closeProfile(); 
-        } catch (e) { 
-            alert("Failed to save profile."); 
+            window.closeProfile();
+        } catch (e) {
+            alert("Failed to save profile.");
         }
     };
+}
+
+// --- DYNAMIC YEAR FILTERS & WRAPPED LABELS ---
+function updateWrappedLabels() {
+    const wrappedYear = getActiveWrappedYear();
+    const menuLabel = document.getElementById('menuWrappedLabel');
+    if (menuLabel) menuLabel.innerText = `Wrapped ${wrappedYear}`;
+    const statsTitle = document.getElementById('statsWrappedTitle');
+    if (statsTitle) statsTitle.innerText = `O teu Cheers Wrapped ${wrappedYear} ✨`;
+}
+
+function renderYearFilters(drinks) {
+    const slot = document.getElementById('yearFilterList');
+    if (!slot) return;
+
+    const currentYear = getAdjustedDate(new Date()).getFullYear();
+    const yearsSet = new Set([currentYear, currentYear - 1]);
+    (drinks || []).forEach(d => {
+        const y = getAdjustedDate(toDateObj(d.timestamp)).getFullYear();
+        if (y >= 2020 && y <= currentYear + 1) yearsSet.add(y);
+    });
+
+    const sortedYears = Array.from(yearsSet).sort((a, b) => b - a);
+
+    const items = [
+        `<li class="menu-item ${currentYearFilter === 'ALL' ? 'active' : ''}" data-year="ALL" onclick="setFilter('ALL', this)">
+            <span>All Time</span>
+            <span class="material-symbols-rounded" style="font-size:16px;">all_inclusive</span>
+        </li>`
+    ];
+
+    sortedYears.forEach(y => {
+        const yStr = String(y);
+        const icon = y === currentYear ? 'calendar_today' : 'history';
+        items.push(`
+            <li class="menu-item ${currentYearFilter === yStr ? 'active' : ''}" data-year="${yStr}" onclick="setFilter('${yStr}', this)">
+                <span>${yStr}</span>
+                <span class="material-symbols-rounded" style="font-size:16px;">${icon}</span>
+            </li>
+        `);
+    });
+
+    slot.innerHTML = items.join('');
+    updateWrappedLabels();
 }
 
 // --- DYNAMIC QUICK BUTTON RENDERING (LONG PRESS) ---
@@ -141,39 +204,43 @@ function getBgClass(abv) {
 function renderQuickButtons(profile) {
     const container = document.getElementById('quickAddContainer');
     if (!container) return;
-    
+
     const buttons = profile.quickButtons || DEFAULT_BUTTONS;
     container.innerHTML = '';
-    
+
     buttons.forEach((btn, index) => {
         const btnEl = document.createElement('button');
         btnEl.className = `drink-btn ${getBgClass(btn.abv)}`;
-        
-        const iconSpan = btn.isMaterial 
-            ? `<span class="material-symbols-rounded icon">${btn.icon}</span>`
-            : `<span class="icon" style="font-family:sans-serif;">${btn.icon}</span>`;
+
+        const safeIcon = escapeHtml(btn.icon);
+        const safeName = escapeHtml(btn.name);
+        const safeVol = Number(btn.vol) || 0;
+
+        const iconSpan = btn.isMaterial
+            ? `<span class="material-symbols-rounded icon">${safeIcon}</span>`
+            : `<span class="icon" style="font-family:sans-serif;">${safeIcon}</span>`;
 
         btnEl.innerHTML = `
             ${iconSpan}
-            <span class="name">${btn.name}</span>
-            <span class="vol">${btn.vol}ml</span>
+            <span class="name">${safeName}</span>
+            <span class="vol">${safeVol}ml</span>
         `;
-        
+
         let isLongPress = false;
         let pressTimer;
-        
+
         const startPress = () => {
             isLongPress = false;
             pressTimer = setTimeout(() => {
                 isLongPress = true;
-                if(navigator.vibrate) navigator.vibrate(50);
+                if (navigator.vibrate) navigator.vibrate(50);
                 openSingleEditModal(index, btn);
             }, 500);
         };
-        
+
         const cancelPress = () => clearTimeout(pressTimer);
 
-        btnEl.addEventListener('touchstart', startPress, {passive: true});
+        btnEl.addEventListener('touchstart', startPress, { passive: true });
         btnEl.addEventListener('touchend', cancelPress);
         btnEl.addEventListener('touchmove', cancelPress);
         btnEl.addEventListener('mousedown', startPress);
@@ -181,13 +248,13 @@ function renderQuickButtons(profile) {
         btnEl.addEventListener('mouseleave', cancelPress);
 
         btnEl.onclick = (e) => {
-            if (isLongPress) { 
-                e.preventDefault(); 
-                return; 
+            if (isLongPress) {
+                e.preventDefault();
+                return;
             }
             window.quickAdd(btn.name, btn.vol, btn.abv);
         };
-        
+
         container.appendChild(btnEl);
     });
 
@@ -201,7 +268,7 @@ function renderQuickButtons(profile) {
     `;
     customBtn.onclick = () => window.showManualEntry();
     container.appendChild(customBtn);
-    
+
     const tooltip = document.createElement('div');
     tooltip.style.cssText = "grid-column: 1 / -1; text-align: center; font-size: 10px; color: var(--text-secondary); margin-top: 4px; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase;";
     tooltip.innerText = "Hold any button to edit";
@@ -215,8 +282,9 @@ function openSingleEditModal(index, btnData) {
         modal.id = 'editSingleBtnModal';
         modal.className = 'modal-overlay';
         document.body.appendChild(modal);
+        modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
     }
-    
+
     modal.innerHTML = `
         <div class="modal-content">
             <div class="modal-header">
@@ -228,48 +296,58 @@ function openSingleEditModal(index, btnData) {
             <div style="display:flex; flex-direction:column; gap:12px; padding-top:10px;">
                 <div class="form-group">
                     <label class="form-label">Icon (Emoji or Material Name)</label>
-                    <input type="text" id="editBtnIcon" class="form-input" value="${btnData.icon}">
+                    <input type="text" id="editBtnIcon" class="form-input" value="${escapeHtml(btnData.icon)}">
                 </div>
                 <div class="form-group">
                     <label class="form-label">Drink Name</label>
-                    <input type="text" id="editBtnName" class="form-input" value="${btnData.name}">
+                    <input type="text" id="editBtnName" class="form-input" value="${escapeHtml(btnData.name)}">
                 </div>
                 <div style="display:flex; gap:10px;">
                     <div class="form-group" style="flex:1;">
                         <label class="form-label">Vol (ml)</label>
-                        <input type="number" id="editBtnVol" class="form-input" value="${btnData.vol}">
+                        <input type="number" id="editBtnVol" class="form-input" value="${Number(btnData.vol) || 0}">
                     </div>
                     <div class="form-group" style="flex:1;">
                         <label class="form-label">ABV (%)</label>
-                        <input type="number" id="editBtnABV" step="0.1" class="form-input" value="${btnData.abv}">
+                        <input type="number" id="editBtnABV" step="0.1" class="form-input" value="${Number(btnData.abv) || 0}">
                     </div>
                 </div>
                 <button class="btn-primary" id="btnSaveSingleEdit">Save Changes</button>
             </div>
         </div>
     `;
-    
+
     modal.style.display = 'flex';
-    
+
     document.getElementById('btnSaveSingleEdit').onclick = async () => {
         const newIcon = document.getElementById('editBtnIcon').value.trim() || '🍺';
         const isMat = /^[a-z_]+$/.test(newIcon);
-        
-        const updatedBtn = { 
-            icon: newIcon, 
-            name: document.getElementById('editBtnName').value, 
-            vol: Number(document.getElementById('editBtnVol').value), 
-            abv: Number(document.getElementById('editBtnABV').value), 
-            isMaterial: isMat 
+        const newName = document.getElementById('editBtnName').value.trim();
+        const newVol = Number(document.getElementById('editBtnVol').value);
+        const newAbv = Number(document.getElementById('editBtnABV').value);
+
+        if (!newName || !Number.isFinite(newVol) || newVol <= 0 || !Number.isFinite(newAbv) || newAbv < 0) {
+            alert("Please enter valid name, volume, and ABV.");
+            return;
+        }
+
+        const updatedBtn = {
+            icon: newIcon,
+            name: newName,
+            vol: newVol,
+            abv: newAbv,
+            isMaterial: isMat
         };
-        
-        let currentArray = currentUserProfile.quickButtons || JSON.parse(JSON.stringify(DEFAULT_BUTTONS));
+
+        const currentArray = currentUserProfile.quickButtons
+            ? [...currentUserProfile.quickButtons]
+            : JSON.parse(JSON.stringify(DEFAULT_BUTTONS));
         currentArray[index] = updatedBtn;
         currentUserProfile.quickButtons = currentArray;
-        
+
         renderQuickButtons(currentUserProfile);
         modal.style.display = 'none';
-        
+
         await saveUserProfile(auth.currentUser.uid, { quickButtons: currentArray });
     };
 }
@@ -277,29 +355,26 @@ function openSingleEditModal(index, btnData) {
 // 4. DATA PIPELINE
 function updateViews() {
     let filteredDrinks = globalDrinks;
-    
+
     if (currentYearFilter !== 'ALL') {
         filteredDrinks = globalDrinks.filter(d => {
-            const date = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
-            const adjustedDate = new Date(date);
-            if(adjustedDate.getHours() < 7) adjustedDate.setDate(adjustedDate.getDate() - 1);
+            const adjustedDate = getAdjustedDate(toDateObj(d.timestamp));
             return adjustedDate.getFullYear().toString() === currentYearFilter;
         });
     }
-    
+
     renderLogView(filteredDrinks);
-    renderStatsView(filteredDrinks, currentYearFilter, currentUserProfile);
-    updateWalletData(filteredDrinks, currentUserProfile); 
-    renderClanView(filteredDrinks);
-    updateHeaderBadges(); 
+    renderStatsView(filteredDrinks, currentYearFilter, currentUserProfile, globalDrinks);
+    updateWalletData(filteredDrinks, currentUserProfile);
+    updateHeaderBadges();
 }
 
 // 5. EVENT LISTENERS
 const btnJoin = document.getElementById('btnJoinClan');
 if (btnJoin) {
-    btnJoin.onclick = () => { 
-        const code = prompt("Enter Clan Code:"); 
-        if (code) setLocalClan(code); 
+    btnJoin.onclick = () => {
+        const code = prompt("Enter Clan Code:");
+        if (code) setLocalClan(code);
     };
 }
 
@@ -311,52 +386,51 @@ if (btnLogout) btnLogout.onclick = logout;
 
 // --- SECRET BAR TAB TRIGGER & PIN LOGIC ---
 const setupSecretBarTab = () => {
+    if (secretBarTabWired) return;
     const versionText = document.getElementById('appVersionText');
     if (!versionText) return;
+    secretBarTabWired = true;
 
     let secretPressTimer;
-    let isSecretPress = false;
 
-    const startSecretPress = (e) => {
-        isSecretPress = false;
+    const startSecretPress = () => {
         secretPressTimer = setTimeout(() => {
-            isSecretPress = true;
-            if(navigator.vibrate) navigator.vibrate([50, 50, 50]); 
-            
+            if (navigator.vibrate) navigator.vibrate([50, 50, 50]);
+
             const pinModal = document.getElementById('pinModal');
             const pinInput = document.getElementById('inSecretPin');
-            if(pinModal && pinInput) {
-                if(window.toggleMenu) window.toggleMenu(); 
+            const adminTools = document.getElementById('adminPinTools');
+            if (adminTools) {
+                adminTools.style.display = canSeeFeature(auth.currentUser, 'admin') ? 'block' : 'none';
+            }
+            if (pinModal && pinInput) {
+                closeMenuIfOpen();
                 pinInput.value = '';
                 pinInput.style.borderColor = 'var(--border-color)';
                 pinModal.style.display = 'flex';
-                // Small timeout to allow modal to render before focusing
                 setTimeout(() => pinInput.focus(), 100);
             }
-        }, 1000); 
+        }, 1000);
     };
 
     const cancelSecretPress = () => clearTimeout(secretPressTimer);
 
-    versionText.addEventListener('touchstart', startSecretPress, {passive: true});
+    versionText.addEventListener('touchstart', startSecretPress, { passive: true });
     versionText.addEventListener('touchend', cancelSecretPress);
     versionText.addEventListener('touchmove', cancelSecretPress);
     versionText.addEventListener('mousedown', startSecretPress);
     versionText.addEventListener('mouseup', cancelSecretPress);
     versionText.addEventListener('mouseleave', cancelSecretPress);
-    
     versionText.addEventListener('contextmenu', e => e.preventDefault());
 
-    // Wire up the Unlock Button
     const btnUnlock = document.getElementById('btnUnlockVault');
     const pinInput = document.getElementById('inSecretPin');
-    if(btnUnlock && pinInput) {
+    if (btnUnlock && pinInput) {
         btnUnlock.onclick = () => {
-            if(pinInput.value === '1904') {
+            if (pinInput.value === '1904') {
                 document.getElementById('pinModal').style.display = 'none';
-                if(window.openWalletSummary) window.openWalletSummary();
+                if (window.openWalletSummary) window.openWalletSummary();
             } else {
-                // Flash red and clear if incorrect
                 pinInput.style.borderColor = '#F44336';
                 setTimeout(() => {
                     pinInput.value = '';
@@ -373,27 +447,25 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 monitorAuthState(async (user) => {
     initUI(user);
     initChangelog();
-    
+
     const userBadge = document.getElementById('userBadge');
     if (userBadge && user) {
         userBadge.innerText = user.displayName || (user.email ? user.email.split('@')[0] : 'Brewer');
     }
-    
-    // Wire up the secret trigger
+
     setupSecretBarTab();
+    renderYearFilters([]);
 
     const profile = await getUserProfile(user.uid);
     currentUserProfile = profile || {};
-    
+
     renderQuickButtons(currentUserProfile);
-    
+
     initBadges(currentUserProfile, (updatedProfile) => {
         currentUserProfile = updatedProfile;
-        // Re-calculate levels immediately when badges change (badge XP just updated)
-        const unlockedBadges = currentUserProfile?.unlockedBadges || [];
-        checkAndUpdateLevel(globalDrinks, currentUserProfile, unlockedBadges, BADGES_CONFIG);
+        checkAndUpdateLevel(globalDrinks, currentUserProfile);
     });
-    initWallet(currentUserProfile); 
+    initWallet(currentUserProfile);
 
     if (currentUserProfile.weight) document.getElementById('inWeight').value = currentUserProfile.weight;
     if (currentUserProfile.sex) window.selectSex(currentUserProfile.sex);
@@ -403,21 +475,30 @@ monitorAuthState(async (user) => {
         document.getElementById('inMetabolism').value = currentUserProfile.metabolism;
         document.getElementById('metabolismDisplay').innerText = parseFloat(currentUserProfile.metabolism).toFixed(3) + '% / hr';
     }
-    
-    switchTab('log'); 
-    
-    subscribeToDrinks(user.uid, (drinks) => {
-        globalDrinks = drinks;
-        checkBadges(drinks);
-        
-        // Pass both drinks and profile explicitly so levels.js can calculate badge XP
-        checkAndUpdateLevel(drinks, currentUserProfile, currentUserProfile?.unlockedBadges || [], BADGES_CONFIG);
-        
-        // Pass profile so it can save your unlocked Archetypes!
-        initPersona(drinks, currentUserProfile); 
 
+    switchTab('log');
+
+    // Initialize Clan view & listeners ONCE per login session
+    renderClanView(true);
+
+    if (unsubscribeDrinks) {
+        unsubscribeDrinks();
+        unsubscribeDrinks = null;
+    }
+
+    unsubscribeDrinks = subscribeToDrinks(user.uid, (drinks) => {
+        globalDrinks = drinks;
+        renderYearFilters(drinks);
+        checkBadges(drinks);
+        checkAndUpdateLevel(drinks, currentUserProfile);
+        initPersona(drinks, currentUserProfile);
         initWrapped(drinks, currentUserProfile);
-        
         updateViews();
     });
-}, () => initUI(null));
+}, () => {
+    if (unsubscribeDrinks) {
+        unsubscribeDrinks();
+        unsubscribeDrinks = null;
+    }
+    initUI(null);
+});

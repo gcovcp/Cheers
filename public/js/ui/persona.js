@@ -1,8 +1,9 @@
 // public/js/ui/persona.js
 // NO ?v= tags. No external dependencies.
-import { getAdjustedDate } from './shared.js';
+import { getAdjustedDate, closeMenuIfOpen } from './shared.js';
 import { auth } from '../auth.js';
 import { saveUserProfile } from '../db.js';
+import { getNormalizedABV, toDateObj, escapeHtml } from '../utils/alcohol.js';
 
 // ============================================================
 // PERSONA DEFINITIONS (All 15 Archetypes!)
@@ -208,27 +209,12 @@ let cachedProfile = {};
 // ============================================================
 // STATS CALCULATION (7-Day Rolling Window)
 // ============================================================
-function calcWeekStats(drinks, referenceDate = Date.now()) {
-    const now     = referenceDate;
-    const sevenDaysAgo = now - 7 * 24 * 3600 * 1000;
-
-    const week = drinks.filter(d => {
-        const t = d.timestamp?.toDate ? d.timestamp.toDate().getTime() : new Date(d.timestamp).getTime();
-        return t >= sevenDaysAgo && t <= now;
-    }).map(d => ({
-        ...d,
-        _time: d.timestamp?.toDate ? d.timestamp.toDate().getTime() : new Date(d.timestamp).getTime(),
-    })).sort((a, b) => a._time - b._time);
-
-    if (week.length === 0) return null;
+function computeStatsFromWindow(week) {
+    if (!week || week.length === 0) return null;
 
     const totalDrinks  = week.length;
     const totalVolMl   = week.reduce((s, d) => s + (Number(d.volume) || 0), 0);
-    const avgAbv       = week.reduce((s, d) => {
-        let abv = Number(d.abv) || 0;
-        if (abv > 0 && abv < 1.0) abv *= 100; 
-        return s + abv;
-    }, 0) / totalDrinks;
+    const avgAbv       = week.reduce((s, d) => s + getNormalizedABV(d.abv, d), 0) / totalDrinks;
 
     const foodOnCount  = week.filter(d => d.food === true).length;
     const foodOnPct    = foodOnCount / totalDrinks;
@@ -241,13 +227,13 @@ function calcWeekStats(drinks, referenceDate = Date.now()) {
 
     const hourCounts = {};
     rawHours.forEach(h => hourCounts[h] = (hourCounts[h] || 0) + 1);
-    const peakHour = parseInt(Object.entries(hourCounts).sort((a, b) => b[1] - a[1])[0][0]);
+    const peakHour = parseInt(Object.entries(hourCounts).sort((a, b) => b[1] - a[1])[0][0], 10);
 
     const afterMidnight = rawHours.filter(h => h >= 0 && h < 7).length;
     const drinkAfterMidnightPct = afterMidnight / totalDrinks;
 
     const weekendDays  = new Set([0, 5, 6]);
-    const weekendCount = week.filter(d => weekendDays.has(new Date(d._time).getDay())).length;
+    const weekendCount = week.filter(d => weekendDays.has(getAdjustedDate(new Date(d._time)).getDay())).length;
     const weekendDrinkPct = weekendCount / totalDrinks;
 
     const activeDaySet = new Set(week.map(d => getAdjustedDate(new Date(d._time)).toDateString()));
@@ -274,17 +260,17 @@ function calcWeekStats(drinks, referenceDate = Date.now()) {
     const uniqueDrinkNames = new Set(week.map(d => (d.drinkName || '').toLowerCase().trim())).size;
 
     const nameCounts = {};
-    week.forEach(d => { const n = (d.drinkName||'Unknown').toLowerCase().trim(); nameCounts[n] = (nameCounts[n]||0)+1; });
-    const favouriteDrinkRaw = Object.entries(nameCounts).sort((a,b) => b[1]-a[1])[0][0];
+    week.forEach(d => { const n = (d.drinkName || 'Unknown').toLowerCase().trim(); nameCounts[n] = (nameCounts[n] || 0) + 1; });
+    const favouriteDrinkRaw = Object.entries(nameCounts).sort((a, b) => b[1] - a[1])[0][0];
     const favouriteDrink = favouriteDrinkRaw.charAt(0).toUpperCase() + favouriteDrinkRaw.slice(1);
     const favouriteCount = nameCounts[favouriteDrinkRaw];
 
     const dayVolumes = {};
     week.forEach(d => {
         const key = getAdjustedDate(new Date(d._time)).toDateString();
-        dayVolumes[key] = (dayVolumes[key]||0) + (Number(d.volume)||0);
+        dayVolumes[key] = (dayVolumes[key] || 0) + (Number(d.volume) || 0);
     });
-    const bestDay    = Object.entries(dayVolumes).sort((a,b)=>b[1]-a[1])[0];
+    const bestDay    = Object.entries(dayVolumes).sort((a, b) => b[1] - a[1])[0];
     const bestDayStr = new Date(bestDay[0]).toLocaleDateString(undefined, { weekday: 'long' });
     const bestDayVol = bestDay[1];
 
@@ -296,6 +282,18 @@ function calcWeekStats(drinks, referenceDate = Date.now()) {
         uniqueDrinkNames, favouriteDrink, favouriteCount,
         bestDayStr, bestDayVol, week,
     };
+}
+
+function calcWeekStats(drinks, referenceDate = Date.now()) {
+    const now = referenceDate;
+    const sevenDaysAgo = now - 7 * 24 * 3600 * 1000;
+
+    const week = drinks
+        .map(d => ({ ...d, _time: d._time ?? toDateObj(d.timestamp).getTime() }))
+        .filter(d => d._time >= sevenDaysAgo && d._time <= now)
+        .sort((a, b) => a._time - b._time);
+
+    return computeStatsFromWindow(week);
 }
 
 function pickPersona(stats) {
@@ -514,7 +512,7 @@ function buildPersonaCard(persona, stats) {
             <div style="background:rgba(255,255,255,0.05); border:1px solid ${persona.accent}33; border-radius:12px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center;">
                 <div>
                     <div style="font-size:9px; color:rgba(255,255,255,0.4); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:3px;">⭐ Drink of the Week</div>
-                    <div style="font-size:15px; font-weight:bold; color:#fff;">${stats.favouriteDrink}</div>
+                    <div style="font-size:15px; font-weight:bold; color:#fff;">${escapeHtml(stats.favouriteDrink)}</div>
                 </div>
                 <div style="font-size:11px; color:${persona.accent}; font-weight:bold; background:${persona.accent}22; border-radius:8px; padding:4px 8px;">×${stats.favouriteCount}</div>
             </div>
@@ -573,7 +571,7 @@ export function openPersonaCard() {
     shareBtn.onclick = () => sharePersona(persona, stats);
 
     modal.classList.add('open');
-    if(window.toggleMenu) window.toggleMenu(); 
+    closeMenuIfOpen();
 }
 
 export function openPersonaAlbum() {
@@ -606,7 +604,7 @@ export function openPersonaAlbum() {
     }).join('');
 
     modal.classList.add('open');
-    if(window.toggleMenu) window.toggleMenu(); 
+    closeMenuIfOpen();
 }
 
 function sharePersona(persona, stats) {
@@ -643,29 +641,30 @@ export async function runPersonaTimeMachine() {
         return;
     }
 
-    alert("🕰️ Starting the Persona Time Machine... This might take a second.");
+    const chronologicalDrinks = cachedDrinks
+        .map(d => ({ ...d, _time: toDateObj(d.timestamp).getTime() }))
+        .sort((a, b) => a._time - b._time);
 
-    const chronologicalDrinks = [...cachedDrinks].sort((a, b) => {
-        const tA = a.timestamp?.toDate ? a.timestamp.toDate().getTime() : new Date(a.timestamp).getTime();
-        const tB = b.timestamp?.toDate ? b.timestamp.toDate().getTime() : new Date(b.timestamp).getTime();
-        return tA - tB;
-    });
-
-    const firstDrinkTime = chronologicalDrinks[0].timestamp?.toDate 
-        ? chronologicalDrinks[0].timestamp.toDate().getTime() 
-        : new Date(chronologicalDrinks[0].timestamp).getTime();
-        
+    const firstDrinkTime = chronologicalDrinks[0]._time;
     const lastDrinkTime = Date.now();
     const ONE_DAY = 24 * 3600 * 1000;
+    const SEVEN_DAYS = 7 * ONE_DAY;
 
-    let unlockedSet = new Set(cachedProfile.unlockedPersonas || []);
-    let initialCount = unlockedSet.size;
+    const unlockedSet = new Set(cachedProfile.unlockedPersonas || []);
+    const initialCount = unlockedSet.size;
 
-    for (let t = firstDrinkTime + (7 * ONE_DAY); t <= lastDrinkTime; t += ONE_DAY) {
-        const stats = calcWeekStats(chronologicalDrinks, t);
-        if (stats) {
-            const persona = pickPersona(stats);
-            unlockedSet.add(persona.id);
+    let left = 0;
+    let right = 0;
+    for (let t = firstDrinkTime + SEVEN_DAYS; t <= lastDrinkTime; t += ONE_DAY) {
+        const winStart = t - SEVEN_DAYS;
+        while (right < chronologicalDrinks.length && chronologicalDrinks[right]._time <= t) right++;
+        while (left < right && chronologicalDrinks[left]._time < winStart) left++;
+        if (left < right) {
+            const stats = computeStatsFromWindow(chronologicalDrinks.slice(left, right));
+            if (stats) {
+                const persona = pickPersona(stats);
+                unlockedSet.add(persona.id);
+            }
         }
     }
 
@@ -674,7 +673,7 @@ export async function runPersonaTimeMachine() {
 
     if (auth.currentUser) {
         await saveUserProfile(auth.currentUser.uid, { unlockedPersonas: unlockedArray });
-        cachedProfile.unlockedPersonas = unlockedArray; 
+        cachedProfile.unlockedPersonas = unlockedArray;
     }
 
     alert(`✨ Time Machine finished!\nYou started with ${initialCount} Personas.\nYou now have ${newCount}/15 Personas unlocked!`);

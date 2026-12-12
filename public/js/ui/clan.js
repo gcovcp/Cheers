@@ -1,22 +1,26 @@
 // public/js/ui/clan.js
-import { createClan, joinClan, subscribeToClan, getLocalClan, setLocalClan, subscribeToClanFeed, leaveClan, triggerHappyHour, runTruthSync, spawnBoss, cancelBossRaid } from '../db.js';
+import { createClan, joinClan, subscribeToClan, getLocalClan, setLocalClan, subscribeToClanFeed, leaveClan, triggerHappyHour, runTruthSync, spawnBoss, cancelBossRaid, markBossExpired } from '../db.js';
 import { auth, canSeeFeature } from '../auth.js';
 import { getAdjustedDate } from './shared.js';
-import { BADGES_CONFIG } from './badges.js';
+import { BADGES_CONFIG, awardExternalBadges } from './badges.js';
 import { calculateXP, calculateBadgeXP, getLevelInfo } from './levels.js';
 import { BOSSES_CONFIG } from './bosses.js';
+import { getNormalizedABV, escapeHtml, toDateObj } from '../utils/alcohol.js';
 
 let currentUnsubClan = null;
 let currentUnsubFeed = null;
+let initializedClanCode = null;
+let subscribedMembersKey = null;
+let processedBossOutcomes = new Set();
 
 let clanRankMode     = 'month';
 let cachedClanData   = null;
 let cachedDrinks     = [];
 
 let bookieModeActive = false;
-let showBossArena    = true; 
+let showBossArena    = true;
 
-export function renderClanView() {
+export function renderClanView(force = false) {
     if (!auth.currentUser) return;
 
     const container = document.getElementById('page-clan');
@@ -25,8 +29,17 @@ export function renderClanView() {
     const clanCode = getLocalClan();
 
     if (!clanCode) {
+        if (currentUnsubClan) { currentUnsubClan(); currentUnsubClan = null; }
+        if (currentUnsubFeed) { currentUnsubFeed(); currentUnsubFeed = null; }
+        initializedClanCode = null;
+        subscribedMembersKey = null;
         renderLobby(container);
     } else {
+        // Avoid tearing down DOM and Firestore listeners on every drink/toggle update
+        if (!force && initializedClanCode === clanCode && currentUnsubClan) {
+            return;
+        }
+        initializedClanCode = clanCode;
         renderDashboard(container, clanCode);
     }
 }
@@ -213,6 +226,8 @@ function renderDashboard(container, clanCode) {
     };
 
     if (currentUnsubClan) currentUnsubClan();
+    if (currentUnsubFeed) { currentUnsubFeed(); currentUnsubFeed = null; }
+    subscribedMembersKey = null;
 
     currentUnsubClan = subscribeToClan(clanCode, (clanData) => {
         if (!clanData) return setLocalClan(null);
@@ -222,19 +237,117 @@ function renderDashboard(container, clanCode) {
         if (nameDisplay) nameDisplay.innerText = clanData.name;
 
         checkHappyHourState(clanData);
+        checkClanBadgesAndBossOutcome(clanCode, clanData);
 
-        if (currentUnsubFeed) currentUnsubFeed();
+        const members = Array.isArray(clanData.members) ? clanData.members : [];
+        const membersKey = [...members].sort().join(',');
 
-        currentUnsubFeed = subscribeToClanFeed(clanData.members, (allDrinks) => {
-            cachedDrinks = allDrinks;
-            updateMainContentArea(clanData, allDrinks);
-            renderFeed(clanData, allDrinks);
-        }, (error) => {
-            console.warn("ClanFeed snapshot error (likely logout):", error.code);
-        });
+        // Only re-subscribe to the 150-drink clan feed if membership actually changed
+        if (membersKey !== subscribedMembersKey) {
+            subscribedMembersKey = membersKey;
+            if (currentUnsubFeed) currentUnsubFeed();
+
+            currentUnsubFeed = subscribeToClanFeed(members, (allDrinks) => {
+                cachedDrinks = allDrinks;
+                updateMainContentArea(cachedClanData || clanData, allDrinks);
+                renderFeed(cachedClanData || clanData, allDrinks);
+            }, (error) => {
+                console.warn("ClanFeed snapshot error (likely logout):", error.code);
+            });
+        } else {
+            // Clan doc updated (boss HP, happy hour, stats) -> re-render using cached feed without extra Firestore reads
+            updateMainContentArea(clanData, cachedDrinks);
+            renderFeed(clanData, cachedDrinks);
+        }
     }, (error) => {
         console.warn("Clan snapshot error (likely logout):", error.code);
     });
+}
+
+function checkClanBadgesAndBossOutcome(clanCode, clanData) {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !clanData) return;
+
+    const earned = [];
+
+    // 1. Check Unbeaten (3 consecutive completed monthly #1 ranks in clan)
+    if (clanData.stats) {
+        const now = getAdjustedDate(new Date());
+        const curYM = now.getFullYear() * 12 + now.getMonth();
+        const completedMonths = [];
+
+        for (const [yStr, yObj] of Object.entries(clanData.stats)) {
+            if (yStr === 'allTime' || yStr === 'allTimeXP' || isNaN(yStr) || !yObj) continue;
+            const y = parseInt(yStr, 10);
+            for (const [mStr, mObj] of Object.entries(yObj)) {
+                if (mStr === 'total' || isNaN(mStr) || !mObj) continue;
+                const m = parseInt(mStr, 10);
+                const ym = y * 12 + m;
+                if (ym >= curYM) continue;
+                let topUid = null, maxVol = 0;
+                for (const [memberUid, vol] of Object.entries(mObj)) {
+                    if (memberUid === 'total') continue;
+                    const v = Number(vol) || 0;
+                    if (v > maxVol) { maxVol = v; topUid = memberUid; }
+                }
+                if (topUid) completedMonths.push({ ym, topUid });
+            }
+        }
+        completedMonths.sort((a, b) => a.ym - b.ym);
+        let winStreak = 0;
+        let prevYm = null;
+        for (const item of completedMonths) {
+            if (item.topUid === uid) {
+                winStreak = (prevYm !== null && item.ym === prevYm + 1) ? winStreak + 1 : 1;
+                if (winStreak >= 3) { earned.push('unbeaten'); break; }
+            } else {
+                winStreak = 0;
+            }
+            prevYm = item.ym;
+        }
+    }
+
+    // 2. Check Boss Raid outcome badges (expired / defeated pacifist / monster_slayer)
+    const boss = clanData.activeBoss;
+    if (boss) {
+        const raidKey = `${boss.raidId || boss.id}_${boss.status}`;
+        if (boss.status === 'active' && boss.endsAt && boss.endsAt <= Date.now()) {
+            if (!processedBossOutcomes.has(`${raidKey}_expire`)) {
+                processedBossOutcomes.add(`${raidKey}_expire`);
+                markBossExpired(clanCode).catch(() => {});
+                earned.push('dungeon_break');
+            }
+        } else if (boss.status === 'expired' && !processedBossOutcomes.has(raidKey)) {
+            processedBossOutcomes.add(raidKey);
+            earned.push('dungeon_break');
+        } else if (boss.status === 'defeated' && !processedBossOutcomes.has(raidKey)) {
+            processedBossOutcomes.add(raidKey);
+            const board = boss.damageLeaderboard || {};
+            const myDmg = Number(board[uid]) || 0;
+            if (myDmg === 0) earned.push('the_pacifist');
+            if (myDmg > 0) {
+                if (Number(boss.difficulty) >= 1.5) earned.push('david_v_goliath');
+                if (boss.startedAt && boss.defeatedAt && (boss.defeatedAt - boss.startedAt) <= 12 * 3600 * 1000) {
+                    earned.push('blitzkrieg');
+                }
+                const leaders = Object.entries(board).sort((a, b) => b[1] - a[1]);
+                if (leaders.length > 0 && leaders[0][0] === uid) earned.push('the_mvp');
+                if (boss.maxHp > 0 && myDmg >= boss.maxHp * 0.75) earned.push('arise');
+            }
+        }
+    }
+
+    // 3. Monster Slayer (all 6 unique bosses defeated)
+    if (clanData.bossKills) {
+        const allSix = Object.keys(BOSSES_CONFIG);
+        if (allSix.every(id => (Number(clanData.bossKills[id]) || 0) > 0)) {
+            earned.push('monster_slayer');
+        }
+    }
+
+    if (earned.length > 0) {
+        awardExternalBadges(earned);
+    }
 }
 
 function openBossSpawner() {
@@ -264,9 +377,9 @@ function openBossSpawner() {
                     <select id="bossSelect" class="form-input" style="padding:10px; font-size:14px; width:100%;">
                         <option value="kraken">🦑 The Kraken</option>
                         <option value="elementalist">🔥 Spirit Elementalist</option>
-                        <option value="wraith">🦇 Midnight Wraith</option>
-                        <option value="glutton">🥖 The Glutton</option>
-                        <option value="chimera">🎭 The Chimera</option>
+                        <option value="wraith">👻 Midnight Wraith</option>
+                        <option value="glutton">🍔 The Glutton</option>
+                        <option value="chimera">🦄 The Chimera</option>
                         <option value="hivemind">🧠 The Hive Mind</option>
                     </select>
                     <select id="bossDiff" class="form-input" style="padding:10px; font-size:14px; width:100%;">
@@ -295,7 +408,11 @@ function updateMainContentArea(clanData, drinks) {
     const area = document.getElementById('clanMainContentArea');
     if (!area) return;
 
-    const hasActiveBoss = clanData.activeBoss && clanData.activeBoss.status === "active";
+    const hasActiveBoss = Boolean(
+        clanData.activeBoss &&
+        clanData.activeBoss.status === "active" &&
+        (!clanData.activeBoss.endsAt || clanData.activeBoss.endsAt > Date.now())
+    );
 
     if (hasActiveBoss) {
         area.innerHTML = `
@@ -352,7 +469,7 @@ function renderBossArena(area, clanData) {
     if (boss.damageLeaderboard) {
         const sortedDmg = Object.entries(boss.damageLeaderboard).sort((a, b) => b[1] - a[1]);
         dmgListHTML = sortedDmg.map(([uid, dmg], idx) => {
-            const name = clanData.memberNames[uid] || "Unknown";
+            const name = escapeHtml(clanData.memberNames?.[uid] || "Unknown");
             const rankColor = idx === 0 ? '#FFD700' : 'var(--text-secondary)';
             return `
             <li style="display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.05);">
@@ -575,7 +692,7 @@ function renderLeaderboard(clanData, drinks) {
 
     const leaderboard = clanData.members.map(uid => ({
         uid,
-        name:    clanData.memberNames[uid] || "Unknown",
+        name:    escapeHtml(clanData.memberNames?.[uid] || "Unknown"),
         volume:  bookieModeActive ? (scores[uid] * bookieMultiplier) : scores[uid],
         badges:  getUserBadgeEmojis(clanData, uid)
     })).sort((a, b) => b.volume - a.volume);
@@ -915,34 +1032,33 @@ function openClanHallOfFame() {
 
     let filterContainer = document.getElementById('hofFilterContainer');
     if (!filterContainer) {
-        filterContainer       = document.createElement('div');
-        filterContainer.id    = 'hofFilterContainer';
+        filterContainer = document.createElement('div');
+        filterContainer.id = 'hofFilterContainer';
         filterContainer.style = 'margin-bottom:15px; text-align:center;';
-
-        const availableYears = new Set();
-        if (cachedClanData.stats) {
-            Object.keys(cachedClanData.stats).forEach(y => {
-                if (y !== 'allTime' && y !== 'allTimeXP' && !isNaN(y)) availableYears.add(parseInt(y));
-            });
-        }
-
-        const sortedYears = Array.from(availableYears).sort((a, b) => b - a);
-
-        let optionsHTML = `<option value="all">All Time</option>`;
-        sortedYears.forEach(y => {
-            const isSelected = (y.toString() === currentYearStr) ? "selected" : "";
-            optionsHTML += `<option value="${y}" ${isSelected}>${y}</option>`;
-        });
-
-        filterContainer.innerHTML = `
-            <select id="hofYearSelect" style="padding:8px 16px; border-radius:8px; background:var(--bg-card); color:var(--text-primary); border:1px solid var(--border-color); outline:none; cursor:pointer; font-weight:bold;">
-                ${optionsHTML}
-            </select>
-        `;
-
         listContainer.parentNode.insertBefore(filterContainer, listContainer);
-        document.getElementById('hofYearSelect').addEventListener('change', (e) => renderHofData(e.target.value));
     }
+
+    const availableYears = new Set();
+    if (cachedClanData.stats) {
+        Object.keys(cachedClanData.stats).forEach(y => {
+            if (y !== 'allTime' && y !== 'allTimeXP' && !isNaN(y)) availableYears.add(parseInt(y, 10));
+        });
+    }
+
+    const sortedYears = Array.from(availableYears).sort((a, b) => b - a);
+    const prevSelected = document.getElementById('hofYearSelect')?.value || currentYearStr;
+
+    let optionsHTML = `<option value="all" ${prevSelected === 'all' ? 'selected' : ''}>All Time</option>`;
+    sortedYears.forEach(y => {
+        const isSelected = (y.toString() === prevSelected) ? "selected" : "";
+        optionsHTML += `<option value="${y}" ${isSelected}>${y}</option>`;
+    });
+
+    filterContainer.innerHTML = `
+        <select id="hofYearSelect" style="padding:8px 16px; border-radius:8px; background:var(--bg-card); color:var(--text-primary); border:1px solid var(--border-color); outline:none; cursor:pointer; font-weight:bold;">
+            ${optionsHTML}
+        </select>
+    `;
 
     function renderHofData(selectedYear) {
         const hofList    = [];
@@ -1004,8 +1120,10 @@ function openClanHallOfFame() {
     }
 
     const yearSelect = document.getElementById('hofYearSelect');
+    if (yearSelect) yearSelect.onchange = (e) => renderHofData(e.target.value);
     renderHofData(yearSelect ? yearSelect.value : currentYearStr);
     modal.style.display = 'flex';
+    modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
 }
 
 function renderFeed(clanData, drinks) {
@@ -1026,14 +1144,15 @@ function renderFeed(clanData, drinks) {
     }
 
     feedList.innerHTML = recentDrinks.map(d => {
-        const userName  = clanData.memberNames[d.uid] || "Unknown";
+        const userName  = escapeHtml(clanData.memberNames?.[d.uid] || "Unknown");
         const userBadges = getUserBadgeEmojis(clanData, d.uid);
-        const dateObj   = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
+        const dateObj   = toDateObj(d.timestamp);
         const timeString = timeAgo(dateObj);
 
         let iconColor = "var(--text-secondary)";
-        if (d.volume >= 500)              iconColor = "var(--accent-primary)";
-        if (d.volume >= 40 && d.abv > 20) iconColor = "#E53935";
+        const normAbv = getNormalizedABV(d.abv, d);
+        if (d.volume >= 500)                iconColor = "var(--accent-primary)";
+        if (d.volume >= 40 && normAbv > 20) iconColor = "#E53935";
 
         return `
         <li class="ranking-item" style="padding:12px 0;">
@@ -1047,7 +1166,7 @@ function renderFeed(clanData, drinks) {
                 <div style="display:flex; align-items:center; gap:6px;">
                     <span class="material-symbols-rounded" style="font-size:14px; color:${iconColor};">sports_bar</span>
                     <span style="color:var(--text-secondary); font-size:12px;">
-                        ${d.drinkName} <span style="opacity:0.7">(${d.volume}ml)</span>
+                        ${escapeHtml(d.drinkName || 'Drink')} <span style="opacity:0.7">(${Number(d.volume) || 0}ml)</span>
                     </span>
                 </div>
             </div>

@@ -1,6 +1,7 @@
 // public/js/ui/levels.js
 // NO ?v= tags on imports. No external dependencies.
 import { BADGES_CONFIG } from './badges.js';
+import { getNormalizedABV, toDateObj } from '../utils/alcohol.js';
 
 // --- LOCAL STATE ---
 let localProfile = {};
@@ -260,7 +261,7 @@ export function calculateXP(drinks, profile = null) {
         const sorted = [...drinks]
             .map(d => ({
                 ...d,
-                _time: (d.timestamp?.toDate ? d.timestamp.toDate() : new Date(d.timestamp)).getTime()
+                _time: toDateObj(d.timestamp).getTime()
             }))
             .sort((a, b) => a._time - b._time);
 
@@ -269,8 +270,7 @@ export function calculateXP(drinks, profile = null) {
 
         for (const drink of sorted) {
             const volume = Number(drink.volume) || 0;
-            let   abv    = Number(drink.abv)    || 0;
-            if (abv > 0 && abv <= 1.0) abv *= 100;
+            const abv    = getNormalizedABV(drink.abv, drink);
 
             if (volume === 0 || abv === 0) continue;
 
@@ -585,6 +585,7 @@ export function initRankModal(xpObj) {
 let _lastKnownLevel = null;
 
 export function checkAndUpdateLevel(drinks, profile) {
+    if (profile) localProfile = profile;
     const xpObj = calculateXP(drinks, profile);
     const info  = getLevelInfo(xpObj);
 

@@ -1,25 +1,27 @@
 // public/js/ui/wallet.js
-import { auth } from '../auth.js?v=444';
-import { saveUserProfile } from '../db.js?v=444';
-import { getAdjustedDate } from './shared.js?v=444';
+// RULE: NO ?v= tags on imports
+import { auth } from '../auth.js';
+import { saveUserProfile } from '../db.js';
+import { getAdjustedDate, closeMenuIfOpen } from './shared.js';
+import { escapeHtml, toDateObj } from '../utils/alcohol.js';
 
 let currentProfile = {};
 let currentDrinks = [];
 
 export function initWallet(profile) {
     currentProfile = profile || {};
-    
-    // Bind globals for sidebar and modal buttons
+
     window.openWalletSummary = () => {
-        if(window.toggleMenu) window.toggleMenu(); // Close sidebar
+        closeMenuIfOpen();
         renderWalletSummaryModal();
     };
     window.closeWalletModal = () => {
         const modal = document.getElementById('walletSummaryModal');
-        if(modal) modal.style.display = 'none';
+        if (modal) modal.style.display = 'none';
     };
     window.openPriceEditor = () => {
-        document.getElementById('walletSummaryModal').style.display = 'none';
+        const summary = document.getElementById('walletSummaryModal');
+        if (summary) summary.style.display = 'none';
         renderPriceEditorModal();
     };
 }
@@ -33,20 +35,20 @@ function getWalletCalculations(drinks, profile) {
     const uniqueDays = new Set();
 
     drinks.forEach(d => {
-        const price = prices[d.drinkName] || 0;
+        const price = Number(prices[d.drinkName]) || 0;
         totalSpent += price;
-        const dateObj = d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp);
+        const dateObj = toDateObj(d.timestamp);
         uniqueDays.add(getAdjustedDate(dateObj).toDateString());
     });
 
-    const sortedTimes = drinks.map(d => (d.timestamp.toDate ? d.timestamp.toDate() : new Date(d.timestamp)).getTime()).sort((a,b) => a - b);
+    const sortedTimes = drinks.map(d => toDateObj(d.timestamp).getTime()).sort((a, b) => a - b);
     const daysSpan = Math.max(1, (sortedTimes[sortedTimes.length - 1] - sortedTimes[0]) / (1000 * 60 * 60 * 24));
     const monthsSpan = Math.max(1, daysSpan / 30.44);
 
     return {
         total: totalSpent,
         monthly: totalSpent / monthsSpan,
-        daily: totalSpent / uniqueDays.size
+        daily: uniqueDays.size > 0 ? totalSpent / uniqueDays.size : 0
     };
 }
 
@@ -58,6 +60,7 @@ function renderWalletSummaryModal() {
         modal.id = 'walletSummaryModal';
         modal.className = 'modal-overlay';
         document.body.appendChild(modal);
+        modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
     }
 
     const stats = getWalletCalculations(currentDrinks, currentProfile);
@@ -107,20 +110,25 @@ function renderPriceEditorModal() {
         modal.id = 'priceEditorModal';
         modal.className = 'modal-overlay';
         document.body.appendChild(modal);
+        modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
     }
 
-    const uniqueDrinks = [...new Set(currentDrinks.map(d => d.drinkName))].sort();
     const prices = currentProfile.prices || {};
+    const uniqueDrinks = [...new Set([
+        ...currentDrinks.map(d => d.drinkName).filter(Boolean),
+        ...Object.keys(prices)
+    ])].sort();
 
     let listHtml = '';
     uniqueDrinks.forEach(name => {
         const val = prices[name] !== undefined ? prices[name] : 0;
+        const safeName = escapeHtml(name);
         listHtml += `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:12px; border-bottom:1px solid var(--border-color);">
-                <span style="font-size:14px; color:var(--text-primary); flex:1;">${name}</span>
+                <span style="font-size:14px; color:var(--text-primary); flex:1;">${safeName}</span>
                 <div style="display:flex; align-items:center; background:var(--bg-card); border:1px solid var(--border-color); border-radius:8px; padding:6px 10px;">
                     <span style="color:var(--text-secondary); margin-right:4px;">€</span>
-                    <input type="number" class="wallet-edit-input" data-drink="${name}" value="${val}" step="0.01" style="width:60px; background:transparent; border:none; color:var(--text-primary); font-weight:bold; text-align:right; outline:none;">
+                    <input type="number" class="wallet-edit-input" data-drink="${safeName}" value="${val}" step="0.01" min="0" style="width:60px; background:transparent; border:none; color:var(--text-primary); font-weight:bold; text-align:right; outline:none;">
                 </div>
             </div>
         `;
@@ -130,7 +138,7 @@ function renderPriceEditorModal() {
         <div class="modal-content" style="max-height:80vh; display:flex; flex-direction:column;">
             <div class="modal-header">
                 <span class="modal-title">Manage Prices</span>
-                <button onclick="document.getElementById('priceEditorModal').style.display='none'; renderWalletSummaryModal();" class="modal-close">
+                <button id="btnPriceEditorBack" class="modal-close">
                     <span class="material-symbols-rounded">arrow_back</span>
                 </button>
             </div>
@@ -142,19 +150,29 @@ function renderPriceEditorModal() {
     `;
     modal.style.display = 'flex';
 
+    // Properly bind back button (previously called non-global renderWalletSummaryModal)
+    const backBtn = document.getElementById('btnPriceEditorBack');
+    if (backBtn) {
+        backBtn.onclick = () => {
+            modal.style.display = 'none';
+            renderWalletSummaryModal();
+        };
+    }
+
     document.getElementById('btnSavePriceList').onclick = async () => {
-        const newPrices = {};
+        const mergedPrices = { ...(currentProfile.prices || {}) };
         modal.querySelectorAll('.wallet-edit-input').forEach(input => {
-            newPrices[input.getAttribute('data-drink')] = parseFloat(input.value) || 0;
+            const key = input.getAttribute('data-drink');
+            if (key) mergedPrices[key] = Math.max(0, parseFloat(input.value) || 0);
         });
 
-        currentProfile.prices = newPrices;
+        currentProfile.prices = mergedPrices;
         modal.style.display = 'none';
-        
+
         try {
-            await saveUserProfile(auth.currentUser.uid, { prices: newPrices });
-            renderWalletSummaryModal(); // Go back to summary
-        } catch(e) { alert("Error saving."); }
+            await saveUserProfile(auth.currentUser.uid, { prices: mergedPrices });
+            renderWalletSummaryModal();
+        } catch (e) { alert("Error saving."); }
     };
 }
 

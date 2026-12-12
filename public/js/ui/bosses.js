@@ -2,6 +2,7 @@
 import { doc, getDoc } from "https://www.gstatic.com/firebasejs/11.2.0/firebase-firestore.js";
 import { db } from "../firebase-config.js";
 import { getLocalClan } from "../db.js";
+import { closeMenuIfOpen } from "./shared.js";
 
 export const BOSSES_CONFIG = {
     kraken: { 
@@ -190,7 +191,7 @@ export async function openBossCabinet() {
     }).join('');
 
     modal.classList.add('open');
-    if(window.toggleMenu) window.toggleMenu(); 
+    closeMenuIfOpen();
 }
 
 // Bind to window so the HTML can call it directly

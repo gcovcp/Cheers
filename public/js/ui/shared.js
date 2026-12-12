@@ -21,7 +21,7 @@ export function initUI(user) {
     const loginView = document.getElementById('login-view');
     const appView = document.getElementById('app-view');
     const loadingView = document.getElementById('loading-view');
-    
+
     if (loadingView) loadingView.style.display = 'none';
 
     if (user) {
@@ -34,19 +34,15 @@ export function initUI(user) {
 }
 
 export function switchTab(tabId) {
-    // Hide all pages
     document.querySelectorAll('.page-content').forEach(p => p.style.display = 'none');
-    
-    // Show selected page
+
     const selectedPage = document.getElementById('page-' + tabId);
     if (selectedPage) selectedPage.style.display = 'block';
 
-    // Update Bottom Nav active state
     document.querySelectorAll('.bottom-nav .nav-item').forEach(btn => btn.classList.remove('active'));
     const activeBtn = document.querySelector(`.bottom-nav .nav-item[onclick="switchTab('${tabId}')"]`);
     if (activeBtn) activeBtn.classList.add('active');
 
-    // Update Header Title
     const titleMap = {
         'log': 'Log',
         'stats': 'Stats',
@@ -54,6 +50,15 @@ export function switchTab(tabId) {
     };
     const headerTitle = document.getElementById('headerTitle');
     if (headerTitle) headerTitle.innerText = titleMap[tabId] || 'Cheers';
+}
+
+export function closeMenuIfOpen() {
+    const menu = document.getElementById('sideMenu');
+    const overlay = document.getElementById('menuOverlay');
+    if (menu && menu.classList.contains('open')) {
+        menu.classList.remove('open');
+        if (overlay) overlay.style.display = 'none';
+    }
 }
 
 export function toggleMenu() {
@@ -71,18 +76,18 @@ export function toggleMenu() {
 }
 
 export function updateFilterUI(year, element) {
-    if (!element) return;
-    
-    // Remove active class from all menu items
-    document.querySelectorAll('.menu-list .menu-item').forEach(item => {
+    document.querySelectorAll('#yearFilterList .menu-item').forEach(item => {
         item.classList.remove('active');
     });
-    
-    // Add active class to the clicked item
-    element.classList.add('active');
-    
-    // Close the menu after selection
-    toggleMenu(); 
+
+    if (element) {
+        element.classList.add('active');
+    } else {
+        const match = document.querySelector(`#yearFilterList .menu-item[data-year="${year}"]`);
+        if (match) match.classList.add('active');
+    }
+
+    closeMenuIfOpen();
 }
 
 export function initChangelog() {
@@ -93,17 +98,12 @@ export function initChangelog() {
 
     if (btnOpen) {
         btnOpen.onclick = () => {
-            // DEBUGGING LOGS (Press F12 to see these!)
-            console.log("INFO BUTTON CLICKED");
-            console.log("Is Container found? ", !!container);
-            console.log("Did Data load? ", CHANGELOG_DATA);
-
-            // Force the HTML to rebuild every time the button is clicked
             if (container && CHANGELOG_DATA) {
+                const yr = new Date().getFullYear();
                 container.innerHTML = CHANGELOG_DATA.map((release, index) => {
                     const titleStyle = index > 0 ? 'style="color:var(--text-secondary);"' : '';
                     const listItems = release.changes.map(c => `<li>${c}</li>`).join('');
-                    
+
                     return `
                         <div class="changelog-section">
                             <div class="changelog-version" ${titleStyle}>${release.version}</div>
@@ -112,21 +112,21 @@ export function initChangelog() {
                             </ul>
                         </div>
                     `;
-                }).join('') + `<div style="margin-top:20px; text-align:center; color:#555; font-size:11px;">Cheers App &copy; 2026</div>`;
+                }).join('') + `<div style="margin-top:20px; text-align:center; color:#555; font-size:11px;">Cheers App &copy; ${yr}</div>`;
             }
-            
+
             if (modal) modal.style.display = 'flex';
         };
     }
 
-    if (btnClose) btnClose.onclick = () => modal.style.display = 'none';
-    
+    if (btnClose) btnClose.onclick = () => { if (modal) modal.style.display = 'none'; };
+
     if (modal) {
         modal.onclick = (e) => {
             if (e.target === modal) modal.style.display = 'none';
-        }
+        };
     }
-    
+
     const menuOverlay = document.getElementById('menuOverlay');
-    if (menuOverlay) menuOverlay.onclick = toggleMenu;
+    if (menuOverlay) menuOverlay.onclick = closeMenuIfOpen;
 }

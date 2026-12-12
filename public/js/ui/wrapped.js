@@ -2,6 +2,8 @@
 // RULE: NO ?v= tags — causes Firebase double-init black screen on F5
 import { computeWrappedData } from "./wrappedData.js";
 import { evaluateYearlyIdentity } from "./yearlyPersonas.js";
+import { escapeHtml } from "../utils/alcohol.js";
+import { closeMenuIfOpen, getAdjustedDate } from "./shared.js";
 
 let cachedDrinks = [];
 let cachedProfile = {};
@@ -54,8 +56,18 @@ function computeDnaAxes(data) {
     const hasClan = (clan?.rank || 0) > 0;
 
     const volumeRaw = Math.min(1, (m.totalLiters || 0) / 100);
-    const chaosRaw = Math.min(1, (((m.peakBac || 0) / 2.2) * 0.55) + (((m.maxBurstCount || 0) / 6) * 0.45));
-    const enduranceRaw = Math.min(1, (((m.longestHours || 0) / 12) * 0.55) + (((m.maxStreak || 0) / 10) * 0.45));
+    const chaosRaw = Math.min(
+        1,
+        (Math.min(1, (m.heavySessionPct || 0) / 0.35) * 0.45) +
+        (Math.min(1, Math.max(0, (m.peakBac || 0) - 0.8) / 2.4) * 0.30) +
+        (Math.min(1, Math.max(0, (m.maxBurstCount || 0) - 2) / 8) * 0.25)
+    );
+    const enduranceRaw = Math.min(
+        1,
+        (Math.min(1, (m.longSessionPct || 0) / 0.35) * 0.40) +
+        (Math.min(1, Math.max(0, (m.longestHours || 0) - 2) / 12) * 0.35) +
+        (Math.min(1, (m.maxStreak || 0) / 10) * 0.25)
+    );
     const nightRaw = Math.min(1, (m.afterMidnightPct || 0) / 0.45);
     const fifthRaw = hasClan
         ? Math.min(1, ((m.top1Months || 0) * 0.22) + (m.clanRank === 1 ? 0.55 : m.clanRank === 2 ? 0.4 : m.clanRank === 3 ? 0.28 : 0.16))
@@ -942,7 +954,7 @@ function buildSlides(data, identity) {
 
             <div class="wrapped-card wrapped-stagger-3" style="text-align:center; padding:20px 16px;">
                 <div style="font-size:10px; text-transform:uppercase; letter-spacing:1.5px; color:#B388FF; font-weight:800;">Primeiro Registo</div>
-                <div style="font-size:25px; font-weight:900; margin-top:4px;">${first.drinkName}</div>
+                <div style="font-size:25px; font-weight:900; margin-top:4px;">${escapeHtml(first.drinkName)}</div>
                 <div style="font-size:14px; color:#D1C4E9; font-weight:700; margin-top:4px;">${first.volume}ml · ${first.abv.toFixed(1)}% ABV</div>
                 <div style="font-size:12px; opacity:0.65; margin-top:10px;">📅 ${first.dateStr}</div>
             </div>
@@ -982,7 +994,7 @@ function buildSlides(data, identity) {
                 <div class="wrapped-tag" style="color:#00E5FF;">Top 5 Bebidas</div>
                 <div style="font-size:24px; font-weight:900;">${top.relStatus}</div>
                 <div style="font-size:12px; opacity:0.78; margin-top:4px;">
-                    <b>${top.top1Name}</b> representou <b>${Math.round(top.top1SharePct)}%</b> de tudo (${top.uniqueCount} diferentes).
+                    <b>${escapeHtml(top.top1Name)}</b> representou <b>${Math.round(top.top1SharePct)}%</b> de tudo (${top.uniqueCount} diferentes).
                 </div>
             </div>
 
@@ -993,7 +1005,7 @@ function buildSlides(data, identity) {
                     return `
                         <div style="margin-bottom:${i < top.top5.length - 1 ? '11px' : '0'};">
                             <div style="display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px;">
-                                <span style="font-weight:800;"><span style="margin-right:6px;">${medal}</span>${n}</span>
+                                <span style="font-weight:800;"><span style="margin-right:6px;">${medal}</span>${escapeHtml(n)}</span>
                                 <span style="color:#00E5FF; font-weight:900;">x${c}</span>
                             </div>
                             <div style="height:6px; background:rgba(255,255,255,0.08); border-radius:4px; overflow:hidden;">
@@ -1124,7 +1136,7 @@ function buildSlides(data, identity) {
             </div>
 
             <div class="wrapped-card wrapped-stagger-3" style="text-align:center;">
-                <div style="font-size:20px; font-weight:900;">🍺 ${latestPour.drinkName}</div>
+                <div style="font-size:20px; font-weight:900;">🍺 ${escapeHtml(latestPour.drinkName)}</div>
                 <div style="font-size:13px; font-style:italic; opacity:0.85; margin-top:8px; line-height:1.4;">
                     "${latestPour.dynamicLine}"
                 </div>
@@ -1367,7 +1379,7 @@ function buildSlides(data, identity) {
                             </div>
                             <div>
                                 <div style="font-size:8.5px; opacity:0.55; letter-spacing:0.5px;">TOP</div>
-                                <div style="font-size:12.5px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${top.top1Name}</div>
+                                <div style="font-size:12.5px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(top.top1Name)}</div>
                             </div>
                             <div>
                                 <div style="font-size:8.5px; opacity:0.55; letter-spacing:0.5px;">PICO</div>
@@ -1391,11 +1403,9 @@ export function initWrapped(drinks, profile) {
     ensureWrappedModal();
 }
 
-export async function openWrapped(year = 2026) {
+export async function openWrapped(year = getAdjustedDate(new Date()).getFullYear()) {
     ensureWrappedModal();
-    if (window.toggleMenu && document.getElementById('sideMenu')?.classList.contains('open')) {
-        window.toggleMenu();
-    }
+    closeMenuIfOpen();
 
     const data = await computeWrappedData(cachedDrinks, cachedProfile, year);
 
