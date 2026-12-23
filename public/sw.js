@@ -9,6 +9,7 @@ const ASSETS = [
   "./js/db.js",
   "./js/firebase-config.js",
   "./js/utils/alcohol.js",
+  "./js/utils/exportData.js",
   "./js/data/changelogData.js",
   "./js/ui/shared.js",
   "./js/ui/log.js",

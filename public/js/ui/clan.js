@@ -171,12 +171,15 @@ function renderDashboard(container, clanCode) {
             <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--accent-primary); margin-bottom:10px; font-weight:bold; display:flex; align-items:center; gap:4px;">
                 <span class="material-symbols-rounded" style="font-size:14px;">admin_panel_settings</span> Clan Management
             </div>
-            <div style="display:flex; gap:10px;">
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
                 ${showRadar ? `<button id="btnOpenRadar" style="flex:1; background:var(--bg-card); border:1px solid #00BCD4; color:#00BCD4; padding:10px; border-radius:12px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s; display:flex; align-items:center; justify-content:center; gap:5px;">
                     <span class="material-symbols-rounded" style="font-size:16px;">radar</span> Party Radar
                 </button>` : ''}
                 <button id="btnForceSync" style="flex:1; background:var(--bg-card); border:1px solid #4CAF50; color:#4CAF50; padding:10px; border-radius:12px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s; display:flex; align-items:center; justify-content:center; gap:5px;">
                     <span class="material-symbols-rounded" style="font-size:16px;">sync</span> Force Sync
+                </button>
+                <button id="btnExport2026" style="flex:1 1 100%; background:var(--bg-card); border:1px solid #B388FF; color:#B388FF; padding:10px; border-radius:12px; font-size:12px; font-weight:bold; cursor:pointer; transition:all 0.2s; display:flex; align-items:center; justify-content:center; gap:5px;">
+                    <span class="material-symbols-rounded" style="font-size:16px;">download</span> Export 2026 JSON
                 </button>
             </div>
         </div>
@@ -203,6 +206,11 @@ function renderDashboard(container, clanCode) {
             if (confirm("Run the Absolute Truth Sync to catch uncounted drinks from legacy apps?")) {
                 runTruthSync();
             }
+        };
+
+        const btnExport = document.getElementById('btnExport2026');
+        if (btnExport) btnExport.onclick = () => {
+            if (window.exportDrinksJSON) window.exportDrinksJSON(2026);
         };
     }
 

@@ -15,7 +15,10 @@ import { initBadges, checkBadges, updateHeaderBadges, awardExternalBadges } from
 import { initWallet, updateWalletData } from './ui/wallet.js';
 import { initPersona, openPersonaCard, openPersonaAlbum, runPersonaTimeMachine } from './ui/persona.js';
 import { initWrapped, openWrapped } from './ui/wrapped.js';
+import { computeWrappedData } from './ui/wrappedData.js';
+import { evaluateYearlyIdentity } from './ui/yearlyPersonas.js';
 import { escapeHtml, toDateObj } from './utils/alcohol.js';
+import { buildDrinksExportPayload } from './utils/exportData.js';
 
 // 2. STATE MANAGEMENT
 let globalDrinks = [];
@@ -61,6 +64,53 @@ window.openPersonaCard = openPersonaCard;
 window.openPersonaAlbum = openPersonaAlbum;
 window.runPersonaTimeMachine = runPersonaTimeMachine;
 window.openWrapped = (year) => openWrapped(year ?? getActiveWrappedYear());
+
+// Admin-only JSON data exporter (usable directly from Browser Console or Admin panel)
+window.exportDrinksJSON = async (year = 2026, { download = true } = {}) => {
+    if (!auth.currentUser || !canSeeFeature(auth.currentUser, 'exportData')) {
+        console.warn('Unauthorized: exportDrinksJSON is restricted to admin accounts.');
+        return null;
+    }
+
+    const isAll = String(year).toUpperCase() === 'ALL';
+    let wrapped = null;
+    let yearlyIdentity = null;
+
+    if (!isAll) {
+        const numericYear = Number.isInteger(Number(year)) ? Number(year) : 2026;
+        wrapped = await computeWrappedData(globalDrinks, currentUserProfile, numericYear);
+        if (wrapped && !wrapped.empty) {
+            yearlyIdentity = evaluateYearlyIdentity(wrapped.personaMetrics);
+        }
+    }
+
+    const payload = buildDrinksExportPayload(
+        globalDrinks,
+        currentUserProfile,
+        auth.currentUser,
+        year,
+        { wrapped, yearlyIdentity }
+    );
+
+    if (download) {
+        const jsonStr = JSON.stringify(payload, null, 2);
+        const blob = new Blob([jsonStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `cheers-drinks-${String(year).toLowerCase()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    console.log(
+        `📦 Exported ${payload.totals.totalDrinks} drinks (${payload.totals.totalLiters} L) for ${payload.meta.year}`,
+        payload
+    );
+    return payload;
+};
 
 window.setFilter = (year, element) => {
     currentYearFilter = String(year);
